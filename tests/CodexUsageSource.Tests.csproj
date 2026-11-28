@@ -10,7 +10,7 @@
     <Compile Include="..\CodexUsageSource.cs" Link="CodexUsageSource.cs" />
     <Compile Include="..\UsageSources.cs" Link="UsageSources.cs" />
     <Compile Include="..\Providers.cs" Link="Providers.cs" />
-    <Compile Include="..\ProvidersForm.cs" Link="ProvidersForm.cs" />
+    <Compile Include="..\ConfigurationForm.cs" Link="ConfigurationForm.cs" />
     <Compile Include="..\ProviderPanel.cs" Link="ProviderPanel.cs" />
     <Compile Include="..\ProviderScrollPanel.cs" Link="ProviderScrollPanel.cs" />
   </ItemGroup>

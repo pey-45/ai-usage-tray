@@ -2,7 +2,7 @@
 
 Muestra en la barra de tareas de Windows el uso de **Claude**, **Codex**, **OpenCode Go**, **OpenRouter** y **Ollama Cloud**,
 en un recuadro transparente a la izquierda de los iconos de la bandeja. Claude y Codex se muestran
-por defecto; los demás se pueden conectar y activar desde **clic derecho → Proveedores…**:
+por defecto; los demás se pueden conectar y activar desde **clic derecho → Configuración… → Proveedores**:
 
 ```
 [logo Claude]  31  77
@@ -16,7 +16,7 @@ El nombre de cada métrica se ve al pasar el ratón y en el panel de detalle.
 
 - **Clic izquierdo:** panel con el detalle y la hora de reinicio de cada límite.
 - **Doble clic** o enlace **Actualizar** del panel: refresca al momento.
-- **Clic derecho:** actualizar, proveedores, arrancar con Windows, salir.
+- **Clic derecho:** actualizar, configuración y salir.
 - Se oculta con aplicaciones a pantalla completa y si la barra está autooculta.
 
 ## De dónde salen los datos
@@ -51,10 +51,13 @@ El nombre de cada métrica se ve al pasar el ratón y en el panel de detalle.
 
 ## Elegir y conectar proveedores
 
-Abre **clic derecho → Proveedores…**. Marca los servicios que quieras mostrar y usa **Subir / Bajar**
+Abre **Configuración… → Proveedores**. Marca los servicios que quieras mostrar y usa **Subir / Bajar**
 para cambiar el orden. Selecciona OpenCode Go, OpenRouter u Ollama Cloud, introduce la API key y pulsa
 **Comprobar conexión**. **Guardar** aplica los cambios; **Cancelar** los descarta.
 Vaciar la API key y guardar elimina la credencial de ese proveedor.
+
+En **Apariencia** puedes elegir un tema claro, oscuro o el predeterminado de Windows para el widget
+y el panel de uso. En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
 
 El widget distribuye los servicios en columnas de hasta dos filas. El panel de detalle tiene
 desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedores, queda un icono

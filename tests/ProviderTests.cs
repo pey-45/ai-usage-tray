@@ -50,10 +50,16 @@ internal static class ProviderTests
         string temporary = Path.Combine(Path.GetTempPath(), "UsageTray-test-" + Guid.NewGuid() + ".json");
         try
         {
-            ProviderSettings.Save(preferences, temporary);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
+            var legacySettings = ProviderSettings.Load(temporary);
+            Check(legacySettings.DarkMode is null && legacySettings.Providers[0].Id == "openrouter"
+                && legacySettings.Providers[0].ReadKey() == "test-secret-for-provider-tests", "Legacy settings migration");
+            ProviderSettings.Save(new TrayPreferences(preferences, true), temporary);
             var disk = File.ReadAllText(temporary);
             Check(!disk.Contains("test-secret-for-provider-tests"), "Secret written in plaintext");
-            var loaded = ProviderSettings.Load(temporary);
+            var savedSettings = ProviderSettings.Load(temporary);
+            Check(savedSettings.DarkMode == true, "Theme preference is not persisted");
+            var loaded = savedSettings.Providers;
             Check(loaded.All(p => !p.Enabled) && loaded[0].ReadKey() == "test-secret-for-provider-tests", "Persistence of zero visible providers or encrypted key");
             loaded[0].SetKey("");
             Check(loaded[0].ProtectedKey is null, "Removing a credential");
@@ -126,6 +132,7 @@ internal static class ProviderTests
         var thread = new Thread(() => {
             try
             {
+                Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
                 Application.EnableVisualStyles();
                 Directory.CreateDirectory(directory);
                 var states = Providers.All.Select(d => new ProviderState(d, new() { Id = d.Id, Enabled = true }) {
@@ -135,7 +142,7 @@ internal static class ProviderTests
                 states[2].Reading = new([new("5 horas", "30%", 30), new("Semanal", "75%", 75), new("Mensual", "50%", 50)]);
                 states[3].Reading = new([new("Gasto mensual", "$12.34"), new("Presupuesto restante de la clave", "$40.00"), new("Presupuesto consumido", "60%", 60)]);
                 states[4].Reading = new([new("Créditos del plan restantes", "$72.50"), new("Créditos comprados restantes", "$25.00"), new("Consumo del periodo", "28%", 27.5)]);
-                using var form = new ProvidersForm(states) { Opacity = 0, ShowInTaskbar = false };
+                using var form = new ConfigurationForm(states, null, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
                 form.PerformLayout();
@@ -170,20 +177,40 @@ internal static class ProviderTests
                 panel.Close();
                 form.Close();
 
-                List<ProviderPreference>? saved = null;
-                using var editor = new ProvidersForm(states, preferences => saved = preferences) { Opacity = 0, ShowInTaskbar = false };
+                TrayPreferences? savedSettings = null;
+                bool? savedStartup = null;
+                using var editor = new ConfigurationForm(states, null, true, (preferences, startup) => {
+                    savedSettings = preferences;
+                    savedStartup = startup;
+                }) { Opacity = 0, ShowInTaskbar = false };
                 editor.Show();
                 Application.DoEvents();
                 IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
                 var controls = Descendants(editor).ToArray();
                 var list = controls.OfType<ListView>().Single();
+                Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
+                var tabs = controls.OfType<TabControl>().Single();
+                tabs.SelectedIndex = 1;
+                var theme = controls.OfType<ComboBox>().Single();
+                theme.Focus();
+                theme.DroppedDown = true;
+                Check(theme.DroppedDown, "Theme selector must open its native dropdown");
+                theme.DroppedDown = false;
+                theme.SelectedIndex = 2;
+                tabs.SelectedIndex = 0;
                 foreach (ListViewItem item in list.Items) item.Selected = false;
                 list.Items[3].Selected = true;
                 Application.DoEvents();
                 controls.OfType<TextBox>().Single().Text = "ui-test-key";
                 controls.OfType<Button>().Single(b => b.Text == "Subir").PerformClick();
                 foreach (ListViewItem item in list.Items) item.Checked = false;
+                tabs.SelectedIndex = 2;
+                var startup = controls.OfType<CheckBox>().Single();
+                Check(startup.Checked, "Startup checkbox must reflect the current setting");
+                startup.Checked = false;
                 controls.OfType<Button>().Single(b => b.Text == "Guardar").PerformClick();
+                var saved = savedSettings?.Providers;
+                Check(savedSettings?.DarkMode == true && savedStartup == false, "Configuration UI failed to save theme or startup");
                 Check(saved is not null && saved.All(p => !p.Enabled) && saved[2].Id == "openrouter"
                     && saved[2].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
             }

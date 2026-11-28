@@ -23,6 +23,7 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
     public ProviderQueries Queries { get; } = queries ?? new ProviderQueries();
     private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id == "claude" ? 5 : 1);
     private TimeSpan? _interval;
+    public string DisplayName => Definition.Name;
     public string Status => Reading.Error ?? (UpdatedAt is null ? "Sin consultar" : "Conectado");
     public bool ShouldRead(DateTimeOffset now, bool manual) => Preference.Enabled && Queries.CanRead(now) && (manual || now >= DueAt);
 
@@ -72,17 +73,23 @@ internal sealed class ProviderPreference
         ProtectedData.Protect(Encoding.UTF8.GetBytes(key.Trim()), null, DataProtectionScope.CurrentUser));
 }
 
+internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool? DarkMode = null);
+
 internal static class ProviderSettings
 {
     internal static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "settings.json");
 
-    public static List<ProviderPreference> Load(string? path = null)
+    public static TrayPreferences Load(string? path = null)
     {
         path ??= FilePath;
-        if (!File.Exists(path)) return Normalize([]);
-        return Normalize(JsonSerializer.Deserialize<List<ProviderPreference>>(File.ReadAllText(path))
-            ?? throw new JsonException("Configuración vacía."));
+        if (!File.Exists(path)) return new(Normalize([]));
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Array)
+            return new(Normalize(root.Deserialize<List<ProviderPreference>>()!));
+        var settings = root.Deserialize<TrayPreferences>() ?? throw new JsonException("Configuración vacía.");
+        return settings with { Providers = Normalize(settings.Providers ?? []) };
     }
 
     internal static List<ProviderPreference> Normalize(IEnumerable<ProviderPreference> saved)
@@ -97,7 +104,7 @@ internal static class ProviderSettings
         return result;
     }
 
-    public static void Save(List<ProviderPreference> preferences, string? path = null)
+    public static void Save(TrayPreferences preferences, string? path = null)
     {
         path ??= FilePath;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
@@ -126,7 +133,7 @@ internal static class Providers
             if (definition.Id == "claude") return FromWindows(await UsageSources.ReadClaudeAsync());
             if (definition.Id == "codex") return FromWindows(await CodexUsageSource.ReadAsync());
             var key = preference.ReadKey();
-            if (string.IsNullOrEmpty(key)) return new([], "Falta la API key, abre Proveedores…");
+            if (string.IsNullOrEmpty(key)) return new([], "Falta la API key, abre Configuración → Proveedores");
             using var request = new HttpRequestMessage(HttpMethod.Get, definition.Id switch {
                 "opencode" => "https://opencode.ai/inference/go/v1/usage",
                 "openrouter" => "https://openrouter.ai/api/v1/key",

@@ -12,7 +12,8 @@ internal sealed class ProviderScrollPanel : UserControl, IMessageFilter
     private bool _dragging, _layingOut;
     private int _wheelRemainder;
     public int ScrollOffset => _offset;
-    public int ContentWidth => Math.Max(1, _viewport.Width - Items.Padding.Horizontal - 4);
+    private int GutterWidth => LogicalToDeviceUnits(14);
+    public int ContentWidth => Math.Max(1, ClientSize.Width - GutterWidth - Items.Padding.Horizontal);
 
     public ProviderScrollPanel()
     {
@@ -29,8 +30,7 @@ internal sealed class ProviderScrollPanel : UserControl, IMessageFilter
         _layingOut = true;
         try
         {
-            int gutter = (int)Math.Round(14 * DeviceDpi / 96d);
-            _viewport.Bounds = new Rectangle(0, 0, Math.Max(1, Width - gutter), Height);
+            _viewport.Bounds = new Rectangle(0, 0, Math.Max(1, ClientSize.Width - GutterWidth), Height);
             int contentHeight = Items.GetPreferredSize(new Size(_viewport.Width, 0)).Height;
             Items.Size = new Size(_viewport.Width, Math.Max(Height, contentHeight));
             _maximum = Math.Max(0, contentHeight - Height);
@@ -97,8 +97,14 @@ internal sealed class ProviderScrollPanel : UserControl, IMessageFilter
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left && _dragging) Capture = false;
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture || !_dragging) return;
         _dragging = false;
-        Capture = false;
         Invalidate();
     }
 

@@ -28,7 +28,7 @@ internal sealed class TrayApp : ApplicationContext
     private const string RunValue = "UsageTray";
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private readonly UsageWidget _widget;
-    private readonly ContextMenuStrip _menu = new();
+    private readonly ContextMenuStrip _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 1_000 };
     private readonly System.Windows.Forms.Timer _widgetTimer = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer _clickTimer = new() { Interval = SystemInformation.DoubleClickTime };
@@ -40,53 +40,34 @@ internal sealed class TrayApp : ApplicationContext
     private bool _refreshing;
     private bool _configuring;
     private bool _closing;
+    private bool? _darkMode;
 
     public TrayApp()
     {
-        List<ProviderPreference> preferences;
+        TrayPreferences preferences;
         try { preferences = ProviderSettings.Load(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            preferences = ProviderSettings.Normalize([]);
-            MessageBox.Show("No se pudo leer la configuración. Se usarán los proveedores predeterminados; el archivo se conserva hasta que guardes cambios.", RunValue);
+            preferences = new(ProviderSettings.Normalize([]));
+            MessageBox.Show("No se pudo leer la configuración. Se usarán los valores predeterminados. El archivo se conserva hasta que guardes cambios.", RunValue);
         }
-        SetProviders(preferences);
-        var startup = new ToolStripMenuItem("Arrancar con Windows");
+        _darkMode = preferences.DarkMode;
+        SetProviders(preferences.Providers);
+        _widget = new UsageWidget(this);
         _menu.Items.Add("Actualizar ahora", null, async (_, _) => await RefreshAllAsync());
-        _menu.Items.Add("Proveedores…", null, (_, _) => ConfigureProviders());
-        _menu.Items.Add(startup);
+        // Leave the menu's input loop before showing a dialog with native popups.
+        _menu.Items.Add("Configuración…", null, (_, _) => _widget.BeginInvoke(OpenConfiguration));
+        _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add("Salir", null, (_, _) => ExitThread());
         _notification.ContextMenuStrip = _menu;
-        _notification.DoubleClick += (_, _) => ConfigureProviders();
-        _menu.Opening += (_, _) =>
-        {
-            using var key = Registry.CurrentUser.OpenSubKey(RunKey);
-            startup.Checked = key?.GetValue(RunValue) is not null;
-        };
-        startup.Click += (_, _) =>
-        {
-            try
-            {
-                using var key = Registry.CurrentUser.CreateSubKey(RunKey);
-                if (startup.Checked)
-                    key.DeleteValue(RunValue, throwOnMissingValue: false);
-                else
-                    key.SetValue(RunValue, $"\"{Application.ExecutablePath}\"");
-                startup.Checked = !startup.Checked;
-            }
-            catch (Exception error) when (error is UnauthorizedAccessException or IOException or System.Security.SecurityException)
-            {
-                MessageBox.Show("No se pudo cambiar el inicio con Windows.", RunValue);
-            }
-        };
+        _notification.DoubleClick += (_, _) => OpenConfiguration();
 
-        _widget = new UsageWidget(this);
         _widget.MouseClick += (_, args) =>
         {
             if (args.Button == MouseButtons.Left)
                 _clickTimer.Start();
             else if (args.Button == MouseButtons.Right)
-                _menu.Show(Cursor.Position);
+                ShowContextMenu(args.Location);
         };
         _widget.MouseDown += (_, args) =>
         {
@@ -111,6 +92,19 @@ internal sealed class TrayApp : ApplicationContext
         Application.Idle += Start;
     }
 
+    private void ShowContextMenu(Point location)
+    {
+        _clickTimer.Stop();
+        // The widget normally leaves focus alone. A context menu needs a foreground owner
+        // so WinForms can dismiss it when Windows activates another window.
+        SetForegroundWindow(_widget.Handle);
+        _menu.Show(_widget, location);
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint window);
+
     private async void Start(object? sender, EventArgs args)
     {
         Application.Idle -= Start;
@@ -125,17 +119,25 @@ internal sealed class TrayApp : ApplicationContext
         _providers = preferences.Select(p => new ProviderState(Providers.All.Single(d => d.Id == p.Id), p)).ToList();
     }
 
-    private void ConfigureProviders()
+    private void OpenConfiguration()
     {
         if (_configuring) return;
         _configuring = true;
         try
         {
             _panel?.Close();
-            using var form = new ProvidersForm(_providers);
+            using var runKey = Registry.CurrentUser.OpenSubKey(RunKey);
+            bool startWithWindows = runKey?.GetValue(RunValue) is not null;
+            TrayPreferences? saved = null;
+            using var form = new ConfigurationForm(_providers, _darkMode, startWithWindows, (preferences, start) => {
+                SaveConfiguration(preferences, startWithWindows, start);
+                saved = preferences;
+            });
             if (form.ShowDialog() != DialogResult.OK) return;
+            if (saved is null) return;
+            _darkMode = saved.DarkMode;
             var previous = _providers;
-            _providers = form.Preferences.Select(preference => {
+            _providers = saved.Providers.Select(preference => {
                 var old = previous.First(p => p.Definition.Id == preference.Id);
                 // Keep in-flight results and rate-limit blocks when the account is unchanged.
                 if (old.Preference.ProtectedKey == preference.ProtectedKey)
@@ -149,7 +151,31 @@ internal sealed class TrayApp : ApplicationContext
             UpdateDisplay();
             _ = RefreshAllAsync();
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        { MessageBox.Show("No se pudo abrir la configuración de inicio de Windows.", RunValue); }
         finally { _configuring = false; }
+    }
+
+    private static void SaveConfiguration(TrayPreferences preferences, bool previousStartup, bool startup)
+    {
+        if (previousStartup == startup)
+        {
+            ProviderSettings.Save(preferences);
+            return;
+        }
+
+        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+        var oldValue = key.GetValue(RunValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+        var oldKind = oldValue is null ? RegistryValueKind.Unknown : key.GetValueKind(RunValue);
+        if (startup) key.SetValue(RunValue, $"\"{Application.ExecutablePath}\"");
+        else key.DeleteValue(RunValue, throwOnMissingValue: false);
+        try { ProviderSettings.Save(preferences); }
+        catch
+        {
+            if (oldValue is null) key.DeleteValue(RunValue, throwOnMissingValue: false);
+            else key.SetValue(RunValue, oldValue, oldKind);
+            throw;
+        }
     }
 
     private async Task RefreshAllAsync(bool manual = true)
@@ -198,17 +224,17 @@ internal sealed class TrayApp : ApplicationContext
             return;
         }
 
-        _panel = new ProviderPanel(VisibleProviders, _widget.Bounds, () => RefreshAllAsync(), ConfigureProviders);
+        _panel = new ProviderPanel(VisibleProviders, _widget.Bounds, () => RefreshAllAsync(), OpenConfiguration, _darkMode);
         _panel.FormClosed += (_, _) => _panel = null;
         _panel.Show();
         _panel?.Activate();
     }
 
-    private static Color UsageColor(UsageWindow? window) => window?.Percent switch
+    private static Color UsageColor(double percent, bool dark) => percent switch
     {
-        >= 90 => Color.FromArgb(0xF0, 0x5A, 0x5A),
-        >= 75 => Color.FromArgb(0xEF, 0xB0, 0x27),
-        _ => Color.FromArgb(0x5D, 0xCA, 0x5A),
+        >= 90 => dark ? Color.LightCoral : Color.Firebrick,
+        >= 75 => dark ? Color.Gold : Color.SaddleBrown,
+        _ => dark ? Color.LightGreen : Color.DarkGreen,
     };
 
     private static bool IsDarkTaskbarTheme()
@@ -262,6 +288,7 @@ internal sealed class TrayApp : ApplicationContext
         private int _layoutDpi;
         private int _columnWidth;
         private bool _dark;
+        private bool _needsBackground;
         private bool _hover;
         private bool _taskbarWasHidden;
         private bool _wasFullscreen;
@@ -301,7 +328,7 @@ internal sealed class TrayApp : ApplicationContext
         {
             _layoutDpi = 0;
             _tip.SetToolTip(this, string.Join("\n", _tray.VisibleProviders.Select(p =>
-                $"{p.Definition.Name} · " + (p.Reading.Error ?? string.Join(" · ", p.Reading.Metrics.Select(m => $"{m.Label}: {m.Text}"))))));
+                $"{p.DisplayName} · " + (p.Reading.Error ?? string.Join(" · ", p.Reading.Metrics.Select(m => $"{m.Label}: {m.Text}"))))));
             Render();
         }
 
@@ -336,11 +363,13 @@ internal sealed class TrayApp : ApplicationContext
             // Conserva la última posición mientras la barra autooculta confirma su estado.
             if (taskbarHidden)
             {
-                SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+                RaiseAboveTaskbar();
                 return;
             }
 
-            bool dark = IsDarkTaskbarTheme();
+            bool taskbarIsDark = IsDarkTaskbarTheme();
+            bool dark = _tray._darkMode ?? taskbarIsDark;
+            bool needsBackground = dark != taskbarIsDark;
             bool dpiChanged = _layoutDpi != DeviceDpi;
             if (dpiChanged)
             {
@@ -363,16 +392,24 @@ internal sealed class TrayApp : ApplicationContext
                 ? new Point(notification.Left - width - ScalePixel(4), taskbar.Top + (taskbar.Bottom - taskbar.Top - height) / 2)
                 : new Point(screen.Bounds.Right - width, screen.WorkingArea.Bottom - height);
             var bounds = new Rectangle(location, new Size(width, height));
-            if (bounds != _layerBounds || bounds != Bounds || dpiChanged || dark != _dark || !Visible)
+            if (bounds != _layerBounds || bounds != Bounds || dpiChanged || dark != _dark || needsBackground != _needsBackground || !Visible)
             {
                 _dark = dark;
+                _needsBackground = needsBackground;
                 _layerBounds = bounds;
                 Render();
             }
 
             if (!Visible && !_layerBounds.IsEmpty)
                 Show();
-            SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+            RaiseAboveTaskbar();
+
+            void RaiseAboveTaskbar()
+            {
+                // The widget can own the settings dialog, so preserve the popup z-order while it is open.
+                if (!_tray._configuring)
+                    SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+            }
         }
 
         protected override void OnMouseEnter(EventArgs e)
@@ -425,7 +462,7 @@ internal sealed class TrayApp : ApplicationContext
                     alignment.LineAlignment = StringAlignment.Center;
                     graphics.Clear(Color.FromArgb(1, Color.Black));
                     graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    if (_hover)
+                    if (_hover || _needsBackground)
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         int diameter = Math.Max(1, Math.Min(ScalePixel(12), Math.Min(size.Width, size.Height)));
@@ -435,7 +472,10 @@ internal sealed class TrayApp : ApplicationContext
                         outline.AddArc(size.Width - diameter, size.Height - diameter, diameter, diameter, 0, 90);
                         outline.AddArc(0, size.Height - diameter, diameter, diameter, 90, 90);
                         outline.CloseFigure();
-                        using var fill = new SolidBrush(_dark ? Color.FromArgb(20, Color.White) : Color.FromArgb(15, Color.Black));
+                        var background = _needsBackground
+                            ? (_dark ? Color.FromArgb(32, 32, 32) : Color.WhiteSmoke)
+                            : (_dark ? Color.FromArgb(20, Color.White) : Color.FromArgb(15, Color.Black));
+                        using var fill = new SolidBrush(background);
                         graphics.FillPath(fill, outline);
                     }
 
@@ -480,17 +520,18 @@ internal sealed class TrayApp : ApplicationContext
                         }
 
                         var column = new RectangleF(left + 2 * margin + logoSize, top, _columnWidth, height);
+                        var muted = _dark ? Color.Silver : Color.DimGray;
                         if (provider.Reading.Error is not null && provider.UpdatedAt is null)
                         {
-                            DrawNumber("!", Color.Gray);
+                            DrawNumber("!", muted);
                             return;
                         }
 
                         for (int i = 0; i < 2; i++)
                         {
                             var metric = provider.Reading.Metrics.ElementAtOrDefault(i);
-                            var color = provider.Reading.Error is not null ? Color.Gray
-                                : metric?.Percent is { } percent ? UsageColor(new(percent, null))
+                            var color = provider.Reading.Error is not null ? muted
+                                : metric?.Percent is { } percent ? UsageColor(percent, _dark)
                                 : _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
                             DrawNumber(metric?.Text ?? "--", color);
                             column.X += _columnWidth + ScalePixel(6);
@@ -502,7 +543,7 @@ internal sealed class TrayApp : ApplicationContext
                             shadow.Offset(0, ScalePixel(1));
                             using var shade = new SolidBrush(Color.FromArgb(_tray._refreshing ? 77 : 153,
                                 _dark ? Color.Black : Color.White));
-                            using var number = new SolidBrush(Color.FromArgb(_tray._refreshing ? 128 : 255, color));
+                            using var number = new SolidBrush(color);
                             graphics.DrawString(text, _numberFont, shade, shadow, alignment);
                             graphics.DrawString(text, _numberFont, number, column, alignment);
                         }
