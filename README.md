@@ -23,8 +23,8 @@ Primera columna: sesión de 5 h. Segunda: semanal. Verde < 75 %, ámbar < 90 %, 
   peticiones, así que se consulta cada 5 min (hasta 15 min si devuelve error).
 - **Codex:** último evento `rate_limits` de `%USERPROFILE%\.codex\sessions\**\rollout-*.jsonl`. Sin red;
   se relee cada minuto y solo cambia cuando usas Codex.
-- **Logos:** se leen de las apps de Claude y Codex instaladas desde la Microsoft Store (no se distribuyen
-  aquí). Si no están, se muestra «Cl» / «Cx».
+- **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
+  No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
 
 ## Instalación
 

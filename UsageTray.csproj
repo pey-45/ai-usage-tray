@@ -8,6 +8,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="assets\*.ico" />
     <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
   </ItemGroup>
 </Project>
