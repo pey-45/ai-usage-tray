@@ -73,6 +73,19 @@ Los errores aumentan la espera hasta 15 minutos y las respuestas `Retry-After` s
 actualizar manualmente. Si falla una consulta, se conserva el último dato válido en gris y el panel
 muestra el error y la hora de ese dato.
 
+## Modo demo
+
+Cierra la instancia que esté abierta y ejecuta este comando en PowerShell desde el directorio del proyecto:
+
+```powershell
+$env:AI_USAGE_TRAY_FAKE = '1'; dotnet run --project .
+```
+
+Activa OpenCode Go, OpenRouter y Ollama Cloud en **Configuración… → Proveedores** para mostrar datos
+marcados como **demo**, sin claves ni peticiones a esos servicios. Claude y Codex siguen usando datos
+reales. Para volver al modo normal, cierra la aplicación y ejecuta `Remove-Item Env:AI_USAGE_TRAY_FAKE`
+en la misma sesión de PowerShell antes de volver a iniciarla.
+
 ## Instalación
 
 Descarga y ejecuta el archivo `AI-Usage-Tray-<versión>-Setup.exe` de la release que quieras instalar.

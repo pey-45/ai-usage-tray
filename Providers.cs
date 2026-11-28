@@ -11,7 +11,8 @@ internal sealed record ProviderDefinition(string Id, string Name, string Initial
     string Help, string? IconPrefix = null);
 
 internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null);
-internal sealed record ProviderReading(IReadOnlyList<UsageMetric> Metrics, string? Error = null, DateTimeOffset? RetryAt = null);
+internal sealed record ProviderReading(IReadOnlyList<UsageMetric> Metrics, string? Error = null, DateTimeOffset? RetryAt = null,
+    bool IsDemo = false);
 
 internal sealed class ProviderState(ProviderDefinition definition, ProviderPreference preference, ProviderQueries? queries = null)
 {
@@ -23,8 +24,8 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
     public ProviderQueries Queries { get; } = queries ?? new ProviderQueries();
     private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id == "claude" ? 5 : 1);
     private TimeSpan? _interval;
-    public string DisplayName => Definition.Name;
-    public string Status => Reading.Error ?? (UpdatedAt is null ? "Sin consultar" : "Conectado");
+    public string DisplayName => Reading.IsDemo ? $"{Definition.Name} (demo)" : Definition.Name;
+    public string Status => Reading.Error ?? (Reading.IsDemo ? "Datos de demo" : UpdatedAt is null ? "Sin consultar" : "Conectado");
     public bool ShouldRead(DateTimeOffset now, bool manual) => Preference.Enabled && Queries.CanRead(now) && (manual || now >= DueAt);
 
     public void ScheduleNext(ProviderReading reading, DateTimeOffset startedAt, DateTimeOffset completedAt)
@@ -132,6 +133,8 @@ internal static class Providers
         {
             if (definition.Id == "claude") return FromWindows(await UsageSources.ReadClaudeAsync());
             if (definition.Id == "codex") return FromWindows(await CodexUsageSource.ReadAsync());
+            if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
+                && DemoReading(definition.Id, DateTimeOffset.UtcNow) is { } demo) return demo;
             var key = preference.ReadKey();
             if (string.IsNullOrEmpty(key)) return new([], "Falta la API key, abre Configuración → Proveedores");
             using var request = new HttpRequestMessage(HttpMethod.Get, definition.Id switch {
@@ -167,6 +170,28 @@ internal static class Providers
                                       or FormatException or ArgumentException or OverflowException)
         { return new([], "Respuesta del proveedor inesperada"); }
     }
+
+    private static ProviderReading? DemoReading(string id, DateTimeOffset now) => id switch
+    {
+        "opencode" => new([
+            Percentage("5 horas", 91, now.AddHours(2)),
+            Percentage("Semanal", 78, now.AddDays(3)),
+            Percentage("Mensual", 36, now.AddDays(12))
+        ], IsDemo: true),
+        "openrouter" => new([
+            Percentage("Presupuesto consumido", 62, now.AddDays(12)),
+            new("Presupuesto restante de la clave", Usd(19m)),
+            new("Gasto mensual", Usd(31m)),
+            new("Periodo del presupuesto", "Mensual")
+        ], IsDemo: true),
+        "ollama" => new([
+            Percentage("Consumo del periodo", 24, now.AddDays(5)),
+            new("Créditos del plan restantes", Usd(15.20m)),
+            new("Créditos comprados restantes", Usd(10m)),
+            new("Créditos incluidos por periodo", Usd(20m))
+        ], IsDemo: true),
+        _ => null
+    };
 
     internal static ProviderReading FromWindows(UsageReading reading)
     {

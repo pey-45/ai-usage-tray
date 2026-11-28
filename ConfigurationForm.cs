@@ -72,7 +72,7 @@ internal sealed class ConfigurationForm : Form
             var preference = new ProviderPreference { Id = state.Preference.Id, Enabled = state.Preference.Enabled,
                 ProtectedKey = state.Preference.ProtectedKey };
             _list.Items.Add(new ListViewItem(state.Definition.Name) { Checked = preference.Enabled, Tag = preference })
-                .SubItems.Add(state.Definition.NeedsKey && string.IsNullOrEmpty(preference.ProtectedKey)
+                .SubItems.Add(state.Definition.NeedsKey && string.IsNullOrEmpty(preference.ProtectedKey) && !state.Reading.IsDemo
                     ? "Sin configurar" : state.Status);
         }
         var order = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 8) };
@@ -238,8 +238,8 @@ internal sealed class ConfigurationForm : Form
         if (IsDisposed) return;
         _testing = false;
         _test.Enabled = _editing is not null;
-        item.SubItems[1].Text = reading.Error ?? "Conectado";
+        item.SubItems[1].Text = reading.Error ?? (reading.IsDemo ? "Datos de demo" : "Conectado");
         if (_editing?.Id == preference.Id)
-            _status.Text = reading.Error ?? "Conexión correcta";
+            _status.Text = reading.Error ?? (reading.IsDemo ? "Datos de demo" : "Conexión correcta");
     }
 }

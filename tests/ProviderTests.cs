@@ -11,6 +11,7 @@ internal static class ProviderTests
 
     public static async Task RunAsync()
     {
+        await CheckDemoAsync();
         using var go = JsonDocument.Parse("""
         {"usage":{"rolling":{"percent":30,"resetsAt":"2026-11-28T17:00:00Z"},
         "weekly":{"percent":100,"resetsAt":"2026-12-01T00:00:00Z"},"monthly":{"percent":50,"resetsAt":null}}}
@@ -221,6 +222,34 @@ internal static class ProviderTests
         thread.Join();
         if (failure is not null) throw failure;
         Console.WriteLine("OK: configuration and details previews rendered.");
+    }
+
+    private static async Task CheckDemoAsync()
+    {
+        const string variable = "AI_USAGE_TRAY_FAKE";
+        var original = Environment.GetEnvironmentVariable(variable);
+        using var client = new HttpClient(new MockHandler(_ => throw new Exception("Demo must not send HTTP requests")));
+        try
+        {
+            foreach (var id in new[] { "opencode", "openrouter", "ollama" })
+            {
+                var definition = Providers.All.Single(p => p.Id == id);
+                var preference = new ProviderPreference { Id = id };
+                Environment.SetEnvironmentVariable(variable, null);
+                var normal = await Providers.ReadAsync(definition, preference, client);
+                Check(!normal.IsDemo && normal.Error?.StartsWith("Falta la API key") == true, $"{id}: demo must be off by default");
+
+                Environment.SetEnvironmentVariable(variable, "1");
+                var now = DateTimeOffset.UtcNow;
+                var demo = await Providers.ReadAsync(definition, preference, client);
+                Check(demo.IsDemo && demo.Error is null && demo.Metrics.Count > 1, $"{id}: missing demo metrics");
+                Check(demo.Metrics[0].Percent is >= 0 and <= 100 && demo.Metrics[0].ResetAt > now,
+                    $"{id}: widget must show a demo percentage with a future reset");
+                Check(!new ProviderState(definition, preference).ShouldRead(now, true), $"{id}: demo must respect visibility settings");
+            }
+        }
+        finally { Environment.SetEnvironmentVariable(variable, original); }
+        Console.WriteLine("OK: demo opt-in, metrics, future resets and visibility without keys or HTTP requests.");
     }
 
     private sealed class MockHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
