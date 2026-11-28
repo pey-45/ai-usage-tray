@@ -127,7 +127,7 @@ internal sealed class TrayApp : ApplicationContext
             var now = DateTimeOffset.Now;
             bool readClaude = now >= _claudeBlockedUntil && (manual || now >= _claudeDue);
             var claudeTask = readClaude ? UsageSources.ReadClaudeAsync() : Task.FromResult(_claude);
-            var readings = await Task.WhenAll(claudeTask, Task.Run(UsageSources.ReadCodex));
+            var readings = await Task.WhenAll(claudeTask, CodexUsageSource.ReadAsync());
             if (_closing)
                 return;
 
@@ -739,7 +739,7 @@ internal sealed class TrayApp : ApplicationContext
                     : age.TotalDays < 1 ? $"{(long)age.TotalHours} h"
                     : (long)age.TotalDays == 1 ? "1 día"
                     : $"{(long)age.TotalDays} días";
-                Draw($"Codex usado hace {ago}", small, muted, 144, 225, 162, 18, right: true);
+                Draw($"Codex consultado hace {ago}", small, muted, 110, 225, 196, 18, right: true);
             }
 
             void Section(string name, UsageReading reading, DateTimeOffset? lastGood, int y)

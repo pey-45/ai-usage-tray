@@ -21,8 +21,12 @@ Primera columna: sesión de 5 h. Segunda: semanal. Verde < 75 %, ámbar < 90 %, 
   (`%USERPROFILE%\.claude\.credentials.json`). La app nunca escribe ese fichero: si el token ha caducado
   ejecuta `claude auth status`, que lo renueva. El endpoint **no es oficial** y puede cambiar; limita las
   peticiones, así que se consulta cada 5 min (hasta 15 min si devuelve error).
-- **Codex:** último evento `rate_limits` de `%USERPROFILE%\.codex\sessions\**\rollout-*.jsonl`. Sin red;
-  se relee cada minuto y solo cambia cuando usas Codex.
+- **Codex:** consulta cada minuto `account/rateLimits/read` del App Server oficial, que obtiene los
+  límites actuales del servidor. Requiere Codex Desktop o Codex CLI con sesión de ChatGPT iniciada;
+  no necesita conversaciones recientes ni lee sus archivos. Se usa `codex.exe` del PATH, de las
+  ubicaciones habituales de instalación o del paquete de Codex Desktop. Las ventanas se identifican
+  por su duración (5 horas y 7 días), incluso si el servidor devuelve solo una de ellas.
+  «Codex consultado hace…» indica la antigüedad de la consulta, no la última vez que usaste Codex.
 - **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
   No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
 
@@ -55,7 +59,7 @@ existente con `-IsccPath 'C:\ruta\ISCC.exe'`.
 ## Requisitos y compilación manual
 
 Windows 10/11, .NET 10 (SDK para compilar, runtime de escritorio para ejecutar), Claude Code con sesión
-iniciada y/o Codex CLI.
+iniciada y/o Codex Desktop o CLI con sesión de ChatGPT iniciada.
 
 ```powershell
 dotnet build -c Release
@@ -65,3 +69,11 @@ dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile
 El ejecutable queda en `bin\Release\net10.0-windows\win-x64\publish\UsageTray.exe`.
 
 `docs/` contiene las instrucciones con las que se fue construyendo la app.
+
+## Comprobaciones de Codex
+
+```powershell
+dotnet run --project tests/CodexUsageSource.Tests.csproj
+# Consulta real de los límites con la sesión local de Codex:
+dotnet run --project tests/CodexUsageSource.Tests.csproj -- --live
+```
