@@ -1,7 +1,6 @@
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
@@ -30,27 +29,35 @@ internal sealed class TrayApp : ApplicationContext
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private readonly UsageWidget _widget;
     private readonly ContextMenuStrip _menu = new();
-    private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 60_000 };
+    private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 1_000 };
     private readonly System.Windows.Forms.Timer _widgetTimer = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer _clickTimer = new() { Interval = SystemInformation.DoubleClickTime };
-    private UsageReading _claude = new();
-    private UsageReading _codex = new();
-    private DateTimeOffset? _updatedAt;
-    private DateTimeOffset? _claudeAt;
-    private DateTimeOffset? _codexAt;
-    private DateTimeOffset _claudeDue = DateTimeOffset.MinValue;
-    private DateTimeOffset _claudeBlockedUntil = DateTimeOffset.MinValue;
-    private TimeSpan _claudeWait = TimeSpan.FromMinutes(5);
-    private UsagePanel? _panel;
+    private List<ProviderState> _providers = [];
+    private ProviderState[] VisibleProviders => _providers.Where(p => p.Preference.Enabled).ToArray();
+    private readonly NotifyIcon _notification = new() { Icon = SystemIcons.Application, Text = "AI Usage Tray" };
+    private bool _refreshAgain;
+    private ProviderPanel? _panel;
     private bool _refreshing;
+    private bool _configuring;
     private bool _closing;
 
     public TrayApp()
     {
+        List<ProviderPreference> preferences;
+        try { preferences = ProviderSettings.Load(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            preferences = ProviderSettings.Normalize([]);
+            MessageBox.Show("No se pudo leer la configuración. Se usarán los proveedores predeterminados; el archivo se conserva hasta que guardes cambios.", RunValue);
+        }
+        SetProviders(preferences);
         var startup = new ToolStripMenuItem("Arrancar con Windows");
         _menu.Items.Add("Actualizar ahora", null, async (_, _) => await RefreshAllAsync());
+        _menu.Items.Add("Proveedores…", null, (_, _) => ConfigureProviders());
         _menu.Items.Add(startup);
         _menu.Items.Add("Salir", null, (_, _) => ExitThread());
+        _notification.ContextMenuStrip = _menu;
+        _notification.DoubleClick += (_, _) => ConfigureProviders();
         _menu.Opening += (_, _) =>
         {
             using var key = Registry.CurrentUser.OpenSubKey(RunKey);
@@ -113,69 +120,74 @@ internal sealed class TrayApp : ApplicationContext
         await RefreshAllAsync();
     }
 
-    // El sondeo de Claude parte de 5 min y dobla la espera hasta 15 min si falla.
-    // El bloqueo indicado por el servidor también se aplica al actualizar a mano.
+    private void SetProviders(List<ProviderPreference> preferences)
+    {
+        _providers = preferences.Select(p => new ProviderState(Providers.All.Single(d => d.Id == p.Id), p)).ToList();
+    }
+
+    private void ConfigureProviders()
+    {
+        if (_configuring) return;
+        _configuring = true;
+        try
+        {
+            _panel?.Close();
+            using var form = new ProvidersForm(_providers);
+            if (form.ShowDialog() != DialogResult.OK) return;
+            var previous = _providers;
+            _providers = form.Preferences.Select(preference => {
+                var old = previous.First(p => p.Definition.Id == preference.Id);
+                // Keep in-flight results and rate-limit blocks when the account is unchanged.
+                if (old.Preference.ProtectedKey == preference.ProtectedKey)
+                {
+                    old.Preference.Enabled = preference.Enabled;
+                    return old;
+                }
+                return new ProviderState(old.Definition, preference, old.Queries);
+            }).ToList();
+            _widget.UpdatePosition();
+            UpdateDisplay();
+            _ = RefreshAllAsync();
+        }
+        finally { _configuring = false; }
+    }
+
     private async Task RefreshAllAsync(bool manual = true)
     {
-        if (_refreshing || _closing)
-            return;
+        if (_closing) return;
+        if (_refreshing) { _refreshAgain |= manual; return; }
+        var due = VisibleProviders.Where(provider => provider.ShouldRead(DateTimeOffset.Now, manual)).ToArray();
+        if (due.Length == 0) return;
 
         _refreshing = true;
         try
         {
             UpdateDisplay();
-            var now = DateTimeOffset.Now;
-            bool readClaude = now >= _claudeBlockedUntil && (manual || now >= _claudeDue);
-            var claudeTask = readClaude ? UsageSources.ReadClaudeAsync() : Task.FromResult(_claude);
-            var readings = await Task.WhenAll(claudeTask, CodexUsageSource.ReadAsync());
-            if (_closing)
-                return;
-
-            if (readClaude)
-            {
-                ApplyReading(readings[0], ref _claude, ref _claudeAt);
-                if (readings[0].RetryAt is { } retryAt)
-                {
-                    _claudeBlockedUntil = _claudeDue = retryAt;
-                }
-                else
-                {
-                    _claudeWait = readings[0].Error is null
-                        ? TimeSpan.FromMinutes(5)
-                        : TimeSpan.FromMinutes(Math.Min(_claudeWait.TotalMinutes * 2, 15));
-                    _claudeDue = DateTimeOffset.Now + _claudeWait;
-                }
-            }
-            ApplyReading(readings[1], ref _codex, ref _codexAt);
+            await Task.WhenAll(due.Select(async provider => {
+                var startedAt = DateTimeOffset.Now;
+                var reading = await provider.Queries.ReadAsync(provider.Definition, provider.Preference);
+                if (_closing) return;
+                provider.Reading = reading.Error is null ? reading : provider.Reading with { Error = reading.Error, RetryAt = reading.RetryAt };
+                if (reading.Error is null) provider.UpdatedAt = DateTimeOffset.Now;
+                provider.ScheduleNext(reading, startedAt, DateTimeOffset.Now);
+            }));
         }
         finally
         {
             _refreshing = false;
             if (!_closing)
+            {
                 UpdateDisplay();
+                if (_refreshAgain) { _refreshAgain = false; _ = RefreshAllAsync(); }
+            }
         }
     }
-
-    private void ApplyReading(UsageReading reading, ref UsageReading current, ref DateTimeOffset? lastGood)
-    {
-        if (reading.Error is { } reason)
-            current = current with { Error = reason };
-        else
-        {
-            current = reading;
-            lastGood = _updatedAt = DateTimeOffset.Now;
-        }
-    }
-
-    private static string? ReadingError(UsageReading reading, DateTimeOffset? lastGood) =>
-        reading.Error is { } reason && lastGood is { } updated
-            ? $"sin actualizar desde {updated:HH:mm}: {reason}"
-            : reading.Error;
 
     private void UpdateDisplay()
     {
+        _notification.Visible = VisibleProviders.Length == 0;
         _widget.UpdateReading();
-        _panel?.UpdateReading();
+        _panel?.UpdateReading(VisibleProviders, _refreshing);
     }
 
     private void TogglePanel()
@@ -186,14 +198,11 @@ internal sealed class TrayApp : ApplicationContext
             return;
         }
 
-        _panel = new UsagePanel(this);
+        _panel = new ProviderPanel(VisibleProviders, _widget.Bounds, () => RefreshAllAsync(), ConfigureProviders);
         _panel.FormClosed += (_, _) => _panel = null;
         _panel.Show();
         _panel?.Activate();
     }
-
-    private static string PercentText(UsageWindow? window, string suffix = "") =>
-        window is null ? "--" : $"{Math.Round(window.Percent, MidpointRounding.AwayFromZero):0}{suffix}";
 
     private static Color UsageColor(UsageWindow? window) => window?.Percent switch
     {
@@ -202,10 +211,10 @@ internal sealed class TrayApp : ApplicationContext
         _ => Color.FromArgb(0x5D, 0xCA, 0x5A),
     };
 
-    private static bool IsDarkTheme()
+    private static bool IsDarkTaskbarTheme()
     {
         using var theme = Registry.CurrentUser.OpenSubKey(ThemeKey);
-        return theme?.GetValue("AppsUseLightTheme") is 0;
+        return (theme?.GetValue("SystemUsesLightTheme") ?? theme?.GetValue("AppsUseLightTheme")) is 0;
     }
 
     protected override void Dispose(bool disposing)
@@ -219,6 +228,7 @@ internal sealed class TrayApp : ApplicationContext
             _widgetTimer.Dispose();
             _panel?.Close();
             _widget.Dispose();
+            _notification.Dispose();
             _menu.Dispose();
         }
         base.Dispose(disposing);
@@ -243,10 +253,7 @@ internal sealed class TrayApp : ApplicationContext
 
         private readonly TrayApp _tray;
         private readonly ToolTip _tip = new();
-        private readonly Icon? _claudeDark = LoadIcon("claude-dark.ico");
-        private readonly Icon? _codexDark = LoadIcon("codex-dark.ico");
-        private readonly Icon? _claudeLight = LoadIcon("claude-light.ico");
-        private readonly Icon? _codexLight = LoadIcon("codex-light.ico");
+        private readonly Dictionary<string, Image> _logos = LoadLogos();
         private readonly WinEventProc _winEvent;
         private readonly nint _foregroundHook;
         private readonly nint _reorderHook;
@@ -292,14 +299,10 @@ internal sealed class TrayApp : ApplicationContext
 
         public void UpdateReading()
         {
-            _tip.SetToolTip(this, Tip("Claude", _tray._claude, _tray._claudeAt) + "\n"
-                + Tip("Codex", _tray._codex, _tray._codexAt));
+            _layoutDpi = 0;
+            _tip.SetToolTip(this, string.Join("\n", _tray.VisibleProviders.Select(p =>
+                $"{p.Definition.Name} · " + (p.Reading.Error ?? string.Join(" · ", p.Reading.Metrics.Select(m => $"{m.Label}: {m.Text}"))))));
             Render();
-
-            static string Tip(string name, UsageReading reading, DateTimeOffset? lastGood) =>
-                ReadingError(reading, lastGood) is { } reason
-                ? $"{name} · {reason}"
-                : $"{name} · 5 h {PercentText(reading.Session, " %")} · semana {PercentText(reading.Week, " %")}";
         }
 
         private void OnWinEvent(nint hook, uint eventType, nint window, int objectId, int childId,
@@ -311,6 +314,8 @@ internal sealed class TrayApp : ApplicationContext
 
         public void UpdatePosition()
         {
+            var providers = _tray.VisibleProviders;
+            if (providers.Length == 0) { Hide(); return; }
             nint handle = Handle;
             var screen = Screen.PrimaryScreen ?? Screen.FromPoint(Point.Empty);
             nint tray = FindWindow("Shell_TrayWnd", null);
@@ -335,7 +340,7 @@ internal sealed class TrayApp : ApplicationContext
                 return;
             }
 
-            bool dark = IsDarkTheme();
+            bool dark = IsDarkTaskbarTheme();
             bool dpiChanged = _layoutDpi != DeviceDpi;
             if (dpiChanged)
             {
@@ -346,11 +351,12 @@ internal sealed class TrayApp : ApplicationContext
                 using var graphics = Graphics.FromImage(measurement);
                 using var format = StringFormat.GenericTypographic;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                _columnWidth = (int)Math.Ceiling(graphics.MeasureString("100", _numberFont, PointF.Empty,
-                    format).Width);
+                _columnWidth = (int)Math.Ceiling(providers.SelectMany(p => p.Reading.Metrics.Take(2))
+                    .Select(m => m.Text).Append("100%").Max(text => graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width));
             }
 
-            int width = 3 * ScalePixel(8) + ScalePixel(16) + 2 * _columnWidth + ScalePixel(6);
+            int blockWidth = 3 * ScalePixel(8) + ScalePixel(20) + 2 * _columnWidth + ScalePixel(6);
+            int width = blockWidth * ((providers.Length + 1) / 2);
             int height = Math.Max(1, (hasTaskbar ? taskbar.Bottom - taskbar.Top : ScalePixel(48)) - ScalePixel(6));
             nint notify = hasTaskbar ? FindWindowEx(tray, 0, "TrayNotifyWnd", null) : 0;
             var location = notify != 0 && GetWindowRect(notify, out var notification)
@@ -433,39 +439,62 @@ internal sealed class TrayApp : ApplicationContext
                         graphics.FillPath(fill, outline);
                     }
 
-                    int half = size.Height / 2;
-                    DrawRow(_dark ? _claudeDark : _claudeLight, "Cl", _tray._claude, _tray._claudeAt, 0, half);
-                    DrawRow(_dark ? _codexDark : _codexLight, "Cx", _tray._codex, _tray._codexAt, half, size.Height - half);
+                    var providers = _tray.VisibleProviders;
+                    int rows = Math.Min(2, providers.Length);
+                    int blockWidth = size.Width / Math.Max(1, (providers.Length + 1) / 2);
+                    for (int i = 0; i < providers.Length; i++)
+                        DrawRow(providers[i], (i / 2) * blockWidth, (i % 2) * size.Height / rows,
+                            size.Height / rows);
 
-                    void DrawRow(Icon? logo, string fallback, UsageReading reading, DateTimeOffset? lastGood, int top, int height)
+                    void DrawRow(ProviderState provider, int left, int top, int height)
                     {
+                        _logos.TryGetValue($"{provider.Definition.IconPrefix}-{(_dark ? "dark" : "light")}", out var logo);
                         int margin = ScalePixel(8);
-                        int logoSize = ScalePixel(16);
+                        int logoSize = ScalePixel(20);
                         if (logo is not null)
                         {
-                            using var scaledLogo = new Icon(logo, logoSize, logoSize);
-                            using var logoBitmap = scaledLogo.ToBitmap();
-                            graphics.DrawImage(logoBitmap, margin, top + (height - logoSize) / 2, logoSize, logoSize);
+                            int maxSize = ScalePixel(16);
+                            double scale = Math.Min((double)maxSize / logo.Width, (double)maxSize / logo.Height);
+                            int logoWidth = (int)Math.Round(logo.Width * scale), logoHeight = (int)Math.Round(logo.Height * scale);
+                            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                            var destination = new Rectangle(left + margin + (logoSize - logoWidth) / 2,
+                                top + (height - logoHeight) / 2, logoWidth, logoHeight);
+                            if (provider.Definition.Id == "ollama" && _dark)
+                            {
+                                using var attributes = new ImageAttributes();
+                                attributes.SetColorMatrix(new ColorMatrix([
+                                    [-1, 0, 0, 0, 0], [0, -1, 0, 0, 0], [0, 0, -1, 0, 0],
+                                    [0, 0, 0, 1, 0], [1, 1, 1, 0, 1]
+                                ]));
+                                graphics.DrawImage(logo, destination, 0, 0, logo.Width, logo.Height, GraphicsUnit.Pixel, attributes);
+                            }
+                            else graphics.DrawImage(logo, destination);
                         }
                         else
                         {
                             using var labelFont = new Font("Segoe UI", ScalePixel(11), FontStyle.Bold, GraphicsUnit.Pixel);
                             using var labelBrush = new SolidBrush(_dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28));
                             using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-                            graphics.DrawString(fallback, labelFont, labelBrush,
-                                new RectangleF(margin - ScalePixel(2), top, logoSize + ScalePixel(4), height), center);
+                            graphics.DrawString(provider.Definition.Initials, labelFont, labelBrush,
+                                new RectangleF(left + margin - ScalePixel(2), top, logoSize + ScalePixel(4), height), center);
                         }
 
-                        var column = new RectangleF(2 * margin + logoSize, top, _columnWidth, height);
-                        if (reading.Error is not null && lastGood is null)
+                        var column = new RectangleF(left + 2 * margin + logoSize, top, _columnWidth, height);
+                        if (provider.Reading.Error is not null && provider.UpdatedAt is null)
                         {
                             DrawNumber("!", Color.Gray);
                             return;
                         }
 
-                        DrawNumber(PercentText(reading.Session), UsageColor(reading.Session));
-                        column.X += _columnWidth + ScalePixel(6);
-                        DrawNumber(PercentText(reading.Week), UsageColor(reading.Week));
+                        for (int i = 0; i < 2; i++)
+                        {
+                            var metric = provider.Reading.Metrics.ElementAtOrDefault(i);
+                            var color = provider.Reading.Error is not null ? Color.Gray
+                                : metric?.Percent is { } percent ? UsageColor(new(percent, null))
+                                : _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
+                            DrawNumber(metric?.Text ?? "--", color);
+                            column.X += _columnWidth + ScalePixel(6);
+                        }
 
                         void DrawNumber(string text, Color color)
                         {
@@ -505,21 +534,33 @@ internal sealed class TrayApp : ApplicationContext
                     UnhookWinEvent(_reorderHook);
                 _tip.Dispose();
                 _numberFont?.Dispose();
-                _claudeDark?.Dispose();
-                _codexDark?.Dispose();
-                _claudeLight?.Dispose();
-                _codexLight?.Dispose();
+                foreach (var logo in _logos.Values) logo.Dispose();
             }
             base.Dispose(disposing);
         }
 
-        private static Icon? LoadIcon(string file)
+        private static Dictionary<string, Image> LoadLogos()
         {
-            using var stream = typeof(UsageWidget).Assembly.GetManifestResourceStream($"UsageTray.assets.{file}");
-            if (stream is null)
-                return null;
-            using var icon = new Icon(stream);
-            return (Icon)icon.Clone();
+            var logos = new Dictionary<string, Image>();
+            foreach (var provider in Providers.All)
+            foreach (var theme in new[] { "dark", "light" })
+            {
+                string extension = provider.Id is "claude" or "codex" ? "ico" : "png";
+                string name = $"{provider.IconPrefix}-{theme}";
+                using var stream = typeof(UsageWidget).Assembly.GetManifestResourceStream($"UsageTray.assets.{name}.{extension}");
+                if (stream is null) continue;
+                if (extension == "ico")
+                {
+                    using var icon = new Icon(stream);
+                    logos[name] = icon.ToBitmap();
+                }
+                else
+                {
+                    using var image = Image.FromStream(stream);
+                    logos[name] = new Bitmap(image);
+                }
+            }
+            return logos;
         }
 
         private static bool IsFullscreen(Rectangle screen)
@@ -636,152 +677,4 @@ internal sealed class TrayApp : ApplicationContext
         private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int cx, int cy, uint flags);
     }
 
-    private sealed class UsagePanel : Form
-    {
-        private static readonly CultureInfo Spanish = CultureInfo.GetCultureInfo("es-ES");
-        private readonly TrayApp _tray;
-        private readonly LinkLabel _refreshLink = new() { AutoSize = false, TextAlign = ContentAlignment.MiddleLeft };
-        private Font? _refreshFont;
-
-        public UsagePanel(TrayApp tray)
-        {
-            _tray = tray;
-            Text = RunValue;
-            FormBorderStyle = FormBorderStyle.None;
-            StartPosition = FormStartPosition.Manual;
-            ShowInTaskbar = false;
-            TopMost = true;
-            DoubleBuffered = true;
-            _refreshLink.LinkClicked += async (_, _) => await _tray.RefreshAllAsync();
-            Controls.Add(_refreshLink);
-            UpdateReading();
-            Place();
-            Deactivate += (_, _) => Close();
-        }
-
-        private int ScalePixel(int value) => (int)Math.Round(value * DeviceDpi / 96d);
-
-        private void Place()
-        {
-            var widget = _tray._widget.Bounds;
-            var screen = Screen.FromRectangle(widget).Bounds;
-            ClientSize = new Size(Math.Min(ScalePixel(320), screen.Width), Math.Min(ScalePixel(252), screen.Height));
-            int gap = _tray._widget.ScalePixel(8);
-            Location = new Point(
-                Math.Clamp(widget.Right - Width, screen.Left, screen.Right - Width),
-                Math.Clamp(widget.Top - gap - Height, screen.Top, screen.Bottom - Height));
-            _refreshLink.Bounds = new Rectangle(ScalePixel(14), ScalePixel(225), ScalePixel(130), ScalePixel(18));
-            // No se libera la fuente anterior: WinForms la guarda en caché para medir el enlace
-            // y liberarla provoca "Parameter is not valid". Solo cambia al cambiar de DPI.
-            int fontSize = ScalePixel(12);
-            if (_refreshFont is null || (int)_refreshFont.Size != fontSize)
-            {
-                _refreshFont = new Font("Segoe UI", fontSize, FontStyle.Regular, GraphicsUnit.Pixel);
-                _refreshLink.Font = _refreshFont;
-            }
-        }
-
-        public void UpdateReading()
-        {
-            _refreshLink.Enabled = !_tray._refreshing;
-            _refreshLink.Text = _tray._refreshing ? "Actualizando…" : $"Actualizar · {_tray._updatedAt?.ToString("HH:mm") ?? "--:--"}";
-            Invalidate();
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            base.Dispose(disposing);
-            if (disposing)
-                _refreshFont?.Dispose();
-        }
-
-        protected override void OnLoad(EventArgs e)
-        {
-            base.OnLoad(e);
-            Place();
-        }
-
-        protected override void OnDpiChanged(DpiChangedEventArgs e)
-        {
-            base.OnDpiChanged(e);
-            Place();
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            base.OnPaint(e);
-            bool dark = IsDarkTheme();
-            Color background = dark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(250, 250, 250);
-            Color foreground = dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
-            Color muted = dark ? Color.Silver : Color.FromArgb(85, 85, 85);
-            Color track = dark ? Color.FromArgb(64, 64, 64) : Color.FromArgb(225, 225, 225);
-            _refreshLink.BackColor = background;
-            _refreshLink.LinkColor = _refreshLink.ActiveLinkColor = _refreshLink.VisitedLinkColor = foreground;
-            _refreshLink.DisabledLinkColor = muted;
-            _refreshLink.LinkBehavior = _tray._refreshing ? LinkBehavior.NeverUnderline : LinkBehavior.AlwaysUnderline;
-            e.Graphics.Clear(background);
-            ControlPaint.DrawBorder(e.Graphics, ClientRectangle, track, ButtonBorderStyle.Solid);
-
-            using var title = new Font("Segoe UI", ScalePixel(15), FontStyle.Bold, GraphicsUnit.Pixel);
-            using var body = new Font("Segoe UI", ScalePixel(13), FontStyle.Regular, GraphicsUnit.Pixel);
-            using var small = new Font("Segoe UI", ScalePixel(12), FontStyle.Regular, GraphicsUnit.Pixel);
-            using var trackBrush = new SolidBrush(track);
-            var now = DateTimeOffset.Now;
-
-            Section("Claude", _tray._claude, _tray._claudeAt, 12);
-            Section("Codex", _tray._codex, _tray._codexAt, 116);
-            e.Graphics.FillRectangle(trackBrush, ScalePixel(14), ScalePixel(219), ScalePixel(292), ScalePixel(1));
-            if (_tray._codex.Timestamp is { } timestamp)
-            {
-                var age = now - timestamp;
-                string ago = age.TotalMinutes < 1 ? "menos de 1 min"
-                    : age.TotalHours < 1 ? $"{(long)age.TotalMinutes} min"
-                    : age.TotalDays < 1 ? $"{(long)age.TotalHours} h"
-                    : (long)age.TotalDays == 1 ? "1 día"
-                    : $"{(long)age.TotalDays} días";
-                Draw($"Codex consultado hace {ago}", small, muted, 110, 225, 196, 18, right: true);
-            }
-
-            void Section(string name, UsageReading reading, DateTimeOffset? lastGood, int y)
-            {
-                Draw(name, title, foreground, 14, y, 85, 20);
-                if (ReadingError(reading, lastGood) is { } reason)
-                {
-                    var bounds = new Rectangle(ScalePixel(76), ScalePixel(y - 3), ScalePixel(230), ScalePixel(27));
-                    TextRenderer.DrawText(e.Graphics, reason, small, bounds, muted,
-                        TextFormatFlags.Right | TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
-                }
-                Row("Sesión 5 h", reading.Session, y + 24);
-                Row("Semanal", reading.Week, y + 60);
-            }
-
-            void Row(string label, UsageWindow? window, int y)
-            {
-                Draw(label, body, foreground, 14, y, 80, 20);
-                Draw(PercentText(window, " %"), body, foreground, 96, y, 50, 20, right: true);
-                if (window?.ResetAt is { } reset)
-                {
-                    var local = reset.ToLocalTime();
-                    string day = local.Date == now.Date ? "" : local.ToString("ddd", Spanish).TrimEnd('.') + " ";
-                    Draw($"reinicio {day}{local:HH:mm}", small, muted, 152, y, 154, 20, right: true);
-                }
-
-                var bar = new Rectangle(ScalePixel(14), ScalePixel(y + 22), ScalePixel(292), ScalePixel(5));
-                e.Graphics.FillRectangle(trackBrush, bar);
-                if (window is { Percent: > 0 })
-                {
-                    using var fill = new SolidBrush(UsageColor(window));
-                    bar.Width = (int)Math.Round(bar.Width * (Math.Min(window.Percent, 100) / 100));
-                    e.Graphics.FillRectangle(fill, bar);
-                }
-            }
-
-            void Draw(string text, Font font, Color color, int x, int y, int width, int height, bool right = false)
-            {
-                var bounds = new Rectangle(ScalePixel(x), ScalePixel(y), ScalePixel(width), ScalePixel(height));
-                var flags = TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
-                TextRenderer.DrawText(e.Graphics, text, font, bounds, color, flags | (right ? TextFormatFlags.Right : 0));
-            }
-        }
-    }
 }

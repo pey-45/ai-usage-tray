@@ -40,6 +40,12 @@ if (args.FirstOrDefault() == "--live")
     return;
 }
 
+if (args.FirstOrDefault() == "--preview")
+{
+    ProviderTests.Preview(args[1]);
+    return;
+}
+
 var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
 UsageReading Parse(string json) => CodexUsageSource.ParseLimits(JsonDocument.Parse(json).RootElement, now);
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
@@ -81,3 +87,4 @@ foreach (var mode in new[] { "eof", "error", "hang" })
     Check(timer.Elapsed < TimeSpan.FromSeconds(5), $"{mode} did not terminate promptly");
 }
 Console.WriteLine("OK: windows, model selection, handshake, notifications, stderr, EOF, RPC errors and timeout.");
+await ProviderTests.RunAsync();
