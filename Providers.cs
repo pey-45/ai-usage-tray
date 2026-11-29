@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -122,9 +121,7 @@ internal static class Providers
         new("claude", "Claude", "Cl", false, "Usa la sesión de Claude Code. Inicia sesión con claude auth login.", "claude"),
         new("codex", "Codex", "Cx", false, "Usa la sesión de ChatGPT de Codex Desktop o CLI.", "codex"),
         new("gemini", "Gemini", "Gm", false, "Usa la sesión de Antigravity CLI (agy). Inicia sesión una vez abriendo agy; después se consulta solo, sin gastar cuota.", "gemini"),
-        new("opencode", "OpenCode Go", "Go", true, "Introduce tu API key de OpenCode Go. Muestra 5 horas, semana y mes.", "opencode"),
-        new("openrouter", "OpenRouter", "OR", true, "Introduce una API key de OpenRouter. Muestra gasto mensual y presupuesto restante de esa clave, en USD, no el saldo global.", "openrouter"),
-        new("ollama", "Ollama Cloud", "Ol", true, "Introduce una API key de ollama.com/settings/keys. Muestra los créditos del plan y comprados. También admite límites de planes antiguos.", "ollama")
+        new("opencode", "OpenCode Go", "Go", true, "Introduce tu API key de OpenCode Go. Muestra 5 horas, semana y mes.", "opencode")
     ];
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(15) };
 
@@ -142,8 +139,6 @@ internal static class Providers
             if (string.IsNullOrEmpty(key)) return new([], "Falta la API key, abre Configuración → Proveedores");
             using var request = new HttpRequestMessage(HttpMethod.Get, definition.Id switch {
                 "opencode" => "https://opencode.ai/inference/go/v1/usage",
-                "openrouter" => "https://openrouter.ai/api/v1/key",
-                "ollama" => "https://ollama.com/api/balance",
                 _ => throw new ArgumentException("Proveedor desconocido.")
             });
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
@@ -161,8 +156,6 @@ internal static class Providers
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellation);
             return definition.Id switch {
                 "opencode" => ParseOpenCode(document.RootElement),
-                "openrouter" => ParseOpenRouter(document.RootElement),
-                "ollama" => ParseOllama(document.RootElement),
                 _ => throw new ArgumentException("Proveedor desconocido.")
             };
         }
@@ -180,18 +173,6 @@ internal static class Providers
             Percentage("5 horas", 91, now.AddHours(2)),
             Percentage("Semanal", 78, now.AddDays(3)),
             Percentage("Mensual", 36, now.AddDays(12))
-        ], IsDemo: true),
-        "openrouter" => new([
-            Percentage("Presupuesto consumido", 62, now.AddDays(12)),
-            new("Presupuesto restante de la clave", Usd(19m)),
-            new("Gasto mensual", Usd(31m)),
-            new("Periodo del presupuesto", "Mensual")
-        ], IsDemo: true),
-        "ollama" => new([
-            Percentage("Consumo del periodo", 24, now.AddDays(5)),
-            new("Créditos del plan restantes", Usd(15.20m)),
-            new("Créditos comprados restantes", Usd(10m)),
-            new("Créditos incluidos por periodo", Usd(20m))
         ], IsDemo: true),
         _ => null
     };
@@ -219,64 +200,8 @@ internal static class Providers
         return metrics.Count == 0 ? new([], "El proveedor no devolvió límites") : new(metrics);
     }
 
-    internal static ProviderReading ParseOpenRouter(JsonElement root)
-    {
-        var data = root.GetProperty("data");
-        var monthly = data.GetProperty("usage_monthly").GetDecimal();
-        var metrics = new List<UsageMetric> { new("Gasto mensual", Usd(monthly)) };
-        var limit = data.GetProperty("limit");
-        if (limit.ValueKind == JsonValueKind.Number)
-        {
-            var budget = limit.GetDecimal();
-            var available = data.GetProperty("limit_remaining").GetDecimal();
-            double? percent = budget > 0 ? (double)((budget - available) / budget * 100) : null;
-            metrics.Add(new("Presupuesto restante de la clave", Usd(available)));
-            if (percent is { } used) metrics.Add(new("Presupuesto consumido", $"{used:0}%", used));
-        }
-        else if (limit.ValueKind == JsonValueKind.Null) metrics.Add(new("Presupuesto de la clave", "Sin límite"));
-        else throw new FormatException("Presupuesto inválido.");
-        if (data.TryGetProperty("limit_reset", out var reset) && reset.ValueKind == JsonValueKind.String)
-            metrics.Add(new("Periodo del presupuesto", reset.GetString() switch {
-                "daily" => "Diario", "weekly" => "Semanal", "monthly" => "Mensual", _ => reset.GetString()!
-            }));
-        return new(metrics);
-    }
-
-    internal static ProviderReading ParseOllama(JsonElement root)
-    {
-        var included = root.GetProperty("included");
-        decimal purchased = root.GetProperty("purchased").GetProperty("balance_usd").GetDecimal();
-        var metrics = new List<UsageMetric>();
-        if (included.TryGetProperty("balance_usd", out var balance))
-        {
-            decimal available = balance.GetDecimal();
-            decimal allowance = included.GetProperty("allowance_usd").GetDecimal();
-            if (allowance < 0) throw new FormatException("Créditos del plan inválidos.");
-            DateTimeOffset? reset = included.TryGetProperty("period", out var period)
-                && period.ValueKind == JsonValueKind.Object ? period.GetProperty("until").GetDateTimeOffset() : null;
-            metrics.Add(new("Créditos del plan restantes", Usd(available), ResetAt: reset));
-            metrics.Add(new("Créditos comprados restantes", Usd(purchased)));
-            if (allowance > 0)
-                metrics.Add(Percentage("Consumo del periodo", (double)Math.Clamp((allowance - available) / allowance * 100, 0, 100), reset));
-            metrics.Add(new("Créditos incluidos por periodo", Usd(allowance)));
-        }
-        else
-        {
-            foreach (var (id, label) in new[] { ("session", "Sesión (plan antiguo)"), ("weekly", "Semanal") })
-            {
-                if (!included.TryGetProperty(id, out var window) || window.ValueKind == JsonValueKind.Null) continue;
-                double remaining = window.GetProperty("remaining_percent").GetDouble();
-                metrics.Add(Percentage(label, 100 - remaining, window.GetProperty("resets_at").GetDateTimeOffset()));
-            }
-            if (metrics.Count == 0) throw new FormatException("El proveedor no devolvió saldo ni límites.");
-            metrics.Add(new("Créditos comprados restantes", Usd(purchased)));
-        }
-        return new(metrics);
-    }
-
     private static UsageMetric Percentage(string label, double percent, DateTimeOffset? reset) =>
         double.IsFinite(percent) && percent >= 0 && percent <= 100
             ? new(label, $"{Math.Round(percent, MidpointRounding.AwayFromZero):0}%", percent, reset)
             : throw new FormatException("Porcentaje inválido.");
-    private static string Usd(decimal value) => "$" + value.ToString("0.00", CultureInfo.InvariantCulture);
 }

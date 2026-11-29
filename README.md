@@ -1,6 +1,6 @@
 # AI Usage Tray
 
-Muestra en la barra de tareas de Windows el uso de **Claude**, **Codex**, **OpenCode Go**, **OpenRouter** y **Ollama Cloud**,
+Muestra en la barra de tareas de Windows el uso de **Claude**, **Codex**, **Gemini** y **OpenCode Go**,
 en un recuadro transparente a la izquierda de los iconos de la bandeja. Claude y Codex se muestran
 por defecto; los demás se pueden conectar y activar desde **clic derecho → Configuración… → Proveedores**:
 
@@ -9,10 +9,9 @@ por defecto; los demás se pueden conectar y activar desde **clic derecho → Co
 [logo Codex]   29  26
 ```
 
-Para Claude, Codex y OpenCode Go, las dos cifras son el porcentaje usado de las ventanas disponibles
-(normalmente 5 h y semanal). Verde < 75 %, ámbar < 90 %, rojo ≥ 90 %.
-Para OpenRouter, son el gasto mensual y el presupuesto restante de la clave, en USD.
-El nombre de cada métrica se ve al pasar el ratón y en el panel de detalle.
+Las cifras son el porcentaje usado de las ventanas disponibles
+(normalmente 5 h y semanal; OpenCode Go incluye también el límite mensual). Verde < 75 %, ámbar < 90 %, rojo ≥ 90 %.
+El detalle se consulta al abrir el panel con un clic izquierdo.
 
 - **Clic izquierdo:** panel con el detalle y la hora de reinicio de cada límite.
 - **Doble clic** o enlace **Actualizar** del panel: refresca al momento.
@@ -32,27 +31,17 @@ El nombre de cada métrica se ve al pasar el ratón y en el panel de detalle.
   por su duración (5 horas y 7 días), incluso si el servidor devuelve solo una de ellas.
   El panel indica cuándo se consultó cada proveedor, no la última vez que lo usaste.
 - **OpenCode Go:** `GET https://opencode.ai/inference/go/v1/usage` con una API key de Go.
-  El widget muestra las primeras dos ventanas disponibles y el panel incluye también el límite mensual.
+  Muestra las ventanas de 5 horas, semanal y mensual tanto en el widget como en el panel.
   Requiere una suscripción Go; instalar el cliente OpenCode no implica tener este plan.
   [Documentación del endpoint](https://opencode.ai/docs/console/go/#usage).
-- **OpenRouter:** `GET https://openrouter.ai/api/v1/key` con la clave que quieres supervisar.
-  Muestra `usage_monthly` y `limit_remaining`. El presupuesto corresponde a esa clave y a su periodo
-  configurado; no equivale al saldo global ni necesariamente al presupuesto mensual.
-  Una clave sin presupuesto configurado muestra «Sin límite».
-  [Documentación del endpoint](https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key).
-- **Ollama Cloud:** `GET https://ollama.com/api/balance` con una API key de
-  `https://ollama.com/settings/keys`. Muestra los créditos incluidos restantes y los comprados,
-  en USD. El panel añade el porcentaje consumido y el reinicio del periodo. Los planes antiguos
-  muestran sus límites de sesión y semanales, convertidos de porcentaje restante a usado.
-  No necesita instalar Ollama local. [Documentación del endpoint](https://docs.ollama.com/api/balance).
 - **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
   No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
-  OpenCode Go, OpenRouter y Ollama Cloud también incluyen sus logos oficiales para ambos temas.
+  Gemini y OpenCode Go también incluyen sus logos para ambos temas.
 
 ## Elegir y conectar proveedores
 
 Abre **Configuración… → Proveedores**. Marca los servicios que quieras mostrar y usa **Subir / Bajar**
-para cambiar el orden. Selecciona OpenCode Go, OpenRouter u Ollama Cloud, introduce la API key y pulsa
+para cambiar el orden. Selecciona OpenCode Go, introduce la API key y pulsa
 **Comprobar conexión**. **Guardar** aplica los cambios; **Cancelar** los descarta.
 Vaciar la API key y guardar elimina la credencial de ese proveedor.
 
@@ -81,8 +70,8 @@ Cierra la instancia que esté abierta y ejecuta este comando en PowerShell desde
 $env:AI_USAGE_TRAY_FAKE = '1'; dotnet run --project .
 ```
 
-Activa OpenCode Go, OpenRouter y Ollama Cloud en **Configuración… → Proveedores** para mostrar datos
-marcados como **demo**, sin claves ni peticiones a esos servicios. Claude y Codex siguen usando datos
+Activa OpenCode Go en **Configuración… → Proveedores** para mostrar datos
+marcados como **demo**, sin clave ni peticiones a ese servicio. Claude y Codex siguen usando datos
 reales. Para volver al modo normal, cierra la aplicación y ejecuta `Remove-Item Env:AI_USAGE_TRAY_FAKE`
 en la misma sesión de PowerShell antes de volver a iniciarla.
 
@@ -136,6 +125,6 @@ dotnet run --project tests/CodexUsageSource.Tests.csproj -- --live
 dotnet run --project tests/CodexUsageSource.Tests.csproj -- --preview artifacts/ui-preview
 ```
 
-Las pruebas cubren el protocolo de Codex, los formatos de Go y OpenRouter, respuestas HTTP de error,
+Las pruebas cubren el protocolo de Codex, los formatos de Go y Gemini, respuestas HTTP de error,
 `Retry-After`, persistencia, orden, proveedores ocultos y cifrado de credenciales. No necesitan claves
 reales; `--live` consulta solo Codex.

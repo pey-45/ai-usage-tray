@@ -9,7 +9,7 @@
 ## Proveedores
 
 - [x] **Mostrar el límite mensual de OpenCode Go también en el widget.** Debe aparecer junto a los indicadores de sesión y semanal, con su detalle en el panel de uso.
-- [ ] **Retirar temporalmente Ollama Cloud y OpenRouter.** Ocultarlos en el widget, el panel y Configuración, y dejar de consultarlos mientras se revisa su integración.
+- [x] **Retirar temporalmente Ollama Cloud y OpenRouter.** Ocultarlos en el widget, el panel y Configuración, y dejar de consultarlos mientras se revisa su integración.
 
 ## Diseño y textos
 

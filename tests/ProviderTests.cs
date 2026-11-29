@@ -18,22 +18,16 @@ internal static class ProviderTests
         """);
         var reading = Providers.ParseOpenCode(go.RootElement);
         Check(reading.Metrics.Count == 3 && reading.Metrics[0].Percent == 30 && reading.Metrics[2].ResetAt is null, "Go windows or null resets");
-        using var router = JsonDocument.Parse("""
-        {"data":{"usage_monthly":12.34,"limit":100,"limit_remaining":40,"limit_reset":"monthly"}}
-        """);
-        var money = Providers.ParseOpenRouter(router.RootElement);
-        Check(money.Metrics[0].Text == "$12.34" && money.Metrics[1].Text == "$40.00", "OpenRouter currency or monthly usage");
-        Check(money.Metrics[2].Percent == 60, "Budget consumption must use the key budget, not monthly spend");
-        using var unlimited = JsonDocument.Parse("""{"data":{"usage_monthly":0,"limit":null,"limit_remaining":null}}""");
-        Check(Providers.ParseOpenRouter(unlimited.RootElement).Metrics[1].Text == "Sin límite", "Unlimited is not zero remaining");
         using var absent = JsonDocument.Parse("""{"usage":{}}""");
         Check(Providers.ParseOpenCode(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
 
+        Check(Providers.All.All(p => p.Id is not ("openrouter" or "ollama")), "OpenRouter and Ollama Cloud must be removed");
         var preferences = ProviderSettings.Normalize([
-            new() { Id = "openrouter", Enabled = true }, new() { Id = "unknown", Enabled = true },
-            new() { Id = "openrouter", Enabled = false }
+            new() { Id = "opencode", Enabled = true }, new() { Id = "openrouter", Enabled = true },
+            new() { Id = "ollama", Enabled = true }, new() { Id = "unknown", Enabled = true },
+            new() { Id = "opencode", Enabled = false }
         ]);
-        Check(preferences.Count == Providers.All.Length && preferences[0].Id == "openrouter", "Order, unknown IDs or duplicates");
+        Check(preferences.Count == Providers.All.Length && preferences[0].Id == "opencode", "Order, unknown IDs or duplicates");
         var scheduled = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = false });
         Check(!scheduled.ShouldRead(DateTimeOffset.Now, true), "Hidden providers must never poll");
         scheduled.Preference.Enabled = true;
@@ -53,7 +47,7 @@ internal static class ProviderTests
         {
             File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
             var legacySettings = ProviderSettings.Load(temporary);
-            Check(legacySettings.DarkMode is null && legacySettings.Providers[0].Id == "openrouter"
+            Check(legacySettings.DarkMode is null && legacySettings.Providers[0].Id == "opencode"
                 && legacySettings.Providers[0].ReadKey() == "test-secret-for-provider-tests", "Legacy settings migration");
             ProviderSettings.Save(new TrayPreferences(preferences, true), temporary);
             var disk = File.ReadAllText(temporary);
@@ -71,14 +65,14 @@ internal static class ProviderTests
         }
         finally { File.Delete(temporary); }
 
-        var definition = Providers.All.Single(p => p.Id == "openrouter");
+        var definition = Providers.All.Single(p => p.Id == "opencode");
         var preference = preferences[0];
         using var success = new HttpClient(new MockHandler(request => {
-            Check(request.RequestUri!.AbsoluteUri == "https://openrouter.ai/api/v1/key", "Wrong API endpoint");
+            Check(request.RequestUri!.AbsoluteUri == "https://opencode.ai/inference/go/v1/usage", "Wrong API endpoint");
             Check(request.Headers.Authorization?.Parameter == "test-secret-for-provider-tests", "Bearer token missing");
-            return new(HttpStatusCode.OK) { Content = new StringContent(router.RootElement.GetRawText()) };
+            return new(HttpStatusCode.OK) { Content = new StringContent(go.RootElement.GetRawText()) };
         }));
-        Check((await Providers.ReadAsync(definition, preference, success)).Metrics[0].Text == "$12.34", "HTTP integration");
+        Check((await Providers.ReadAsync(definition, preference, success)).Metrics[0].Text == "30%", "HTTP integration");
         foreach (var code in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.InternalServerError })
         {
             using var client = new HttpClient(new MockHandler(_ => new(code)));
@@ -102,28 +96,9 @@ internal static class ProviderTests
         Check(queries.CanRead(queries.BlockedUntil), "Provider should become eligible once Retry-After expires");
         using var malformed = new HttpClient(new MockHandler(_ => new(HttpStatusCode.OK) { Content = new StringContent("{}") }));
         Check((await Providers.ReadAsync(definition, preference, malformed)).Error is not null, "Malformed response was not contained");
-        var noKey = new ProviderPreference { Id = "openrouter" };
+        var noKey = new ProviderPreference { Id = "opencode" };
         using var unreachable = new HttpClient(new MockHandler(_ => throw new Exception("A missing credential must not make a network request")));
         Check((await Providers.ReadAsync(definition, noKey, unreachable)).Error is not null, "Missing API key");
-        using var ollama = JsonDocument.Parse("""
-        {"included":{"balance_usd":72.5,"allowance_usd":100,"period":{"from":"2026-11-01T00:00:00Z","until":"2026-12-01T00:00:00Z"}},"purchased":{"balance_usd":25}}
-        """);
-        var cloud = Providers.ParseOllama(ollama.RootElement);
-        Check(cloud.Metrics[0].Text == "$72.50" && cloud.Metrics[1].Text == "$25.00"
-            && cloud.Metrics[2].Percent == 27.5, "Ollama balances and included usage");
-        using var legacy = JsonDocument.Parse("""
-        {"included":{"session":{"remaining_percent":75,"resets_at":"2026-12-01T00:00:00Z"},"weekly":{"remaining_percent":40,"resets_at":"2026-12-02T00:00:00Z"}},"purchased":{"balance_usd":0}}
-        """);
-        var oldPlan = Providers.ParseOllama(legacy.RootElement);
-        Check(oldPlan.Metrics[0].Percent == 25 && oldPlan.Metrics[1].Percent == 60, "Ollama remaining percentages must be converted to used");
-        var ollamaPreference = new ProviderPreference { Id = "ollama" };
-        ollamaPreference.SetKey("fake-ollama-key");
-        using var ollamaClient = new HttpClient(new MockHandler(request => {
-            Check(request.RequestUri!.AbsoluteUri == "https://ollama.com/api/balance"
-                && request.Headers.Authorization?.Parameter == "fake-ollama-key", "Ollama endpoint or authentication");
-            return new(HttpStatusCode.OK) { Content = new StringContent(ollama.RootElement.GetRawText()) };
-        }));
-        Check((await Providers.ReadAsync(Providers.All.Single(p => p.Id == "ollama"), ollamaPreference, ollamaClient)).Metrics[0].Text == "$72.50", "Ollama HTTP integration");
 
         // Gemini (Antigravity) default position, `agy -p "/usage"` parsing and widget/panel split
         Check(Providers.All[0].Id == "claude" && Providers.All[1].Id == "codex" && Providers.All[2].Id == "gemini",
@@ -168,7 +143,7 @@ internal static class ProviderTests
         }
         finally { Directory.Delete(agyDir, true); }
 
-        Console.WriteLine("OK: Go/OpenRouter/Gemini parsing, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
+        Console.WriteLine("OK: Go/Gemini parsing, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
     }
 
     public static void Preview(string directory)
@@ -186,8 +161,6 @@ internal static class ProviderTests
                 }).ToArray();
                 states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
                 states.Single(s => s.Definition.Id == "opencode").Reading = new([new("5 horas", "30%", 30), new("Semanal", "75%", 75), new("Mensual", "50%", 50)]);
-                states.Single(s => s.Definition.Id == "openrouter").Reading = new([new("Gasto mensual", "$12.34"), new("Presupuesto restante de la clave", "$40.00"), new("Presupuesto consumido", "60%", 60)]);
-                states.Single(s => s.Definition.Id == "ollama").Reading = new([new("Créditos del plan restantes", "$72.50"), new("Créditos comprados restantes", "$25.00"), new("Consumo del periodo", "28%", 27.5)]);
                 using var form = new ConfigurationForm(states, null, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
@@ -205,6 +178,10 @@ internal static class ProviderTests
                 panel.DrawToBitmap(details, new Rectangle(Point.Empty, details.Size));
                 details.Save(Path.Combine(directory, "details.png"));
                 var scrolling = panel.Controls.OfType<ProviderScrollPanel>().Single();
+                IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
+                var panelTexts = Descendants(scrolling.Items).OfType<Label>().Select(l => l.Text).ToArray();
+                Check(!panelTexts.Any(t => t.Contains("OpenRouter") || t.Contains("Ollama")),
+                    "Removed providers must not appear in ProviderPanel");
                 scrolling.ScrollWheel(-30, 3);
                 scrolling.ScrollWheel(-30, 3);
                 scrolling.ScrollWheel(-30, 3);
@@ -231,9 +208,12 @@ internal static class ProviderTests
                 }) { Opacity = 0, ShowInTaskbar = false };
                 editor.Show();
                 Application.DoEvents();
-                IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
                 var controls = Descendants(editor).ToArray();
                 var list = controls.OfType<ListView>().Single();
+                var listedIds = list.Items.Cast<ListViewItem>().Select(i => ((ProviderPreference)i.Tag!).Id).ToArray();
+                Check(!listedIds.Contains("openrouter") && !listedIds.Contains("ollama")
+                    && listedIds.Length == Providers.All.Length,
+                    "Configuration must only list active providers");
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
                 var tabs = controls.OfType<TabControl>().Single();
                 tabs.SelectedIndex = 1;
@@ -245,8 +225,8 @@ internal static class ProviderTests
                 theme.SelectedIndex = 2;
                 tabs.SelectedIndex = 0;
                 foreach (ListViewItem item in list.Items) item.Selected = false;
-                int openRouterIndex = list.Items.Cast<ListViewItem>().ToList().FindIndex(i => ((ProviderPreference)i.Tag!).Id == "openrouter");
-                list.Items[openRouterIndex].Selected = true;
+                int openCodeIndex = list.Items.Cast<ListViewItem>().ToList().FindIndex(i => ((ProviderPreference)i.Tag!).Id == "opencode");
+                list.Items[openCodeIndex].Selected = true;
                 Application.DoEvents();
                 controls.OfType<TextBox>().Single().Text = "ui-test-key";
                 controls.OfType<Button>().Single(b => b.Text == "Subir").PerformClick();
@@ -258,8 +238,8 @@ internal static class ProviderTests
                 controls.OfType<Button>().Single(b => b.Text == "Guardar").PerformClick();
                 var saved = savedSettings?.Providers;
                 Check(savedSettings?.DarkMode == true && savedStartup == false, "Configuration UI failed to save theme or startup");
-                Check(saved is not null && saved.All(p => !p.Enabled) && saved[openRouterIndex - 1].Id == "openrouter"
-                    && saved[openRouterIndex - 1].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
+                Check(saved is not null && saved.All(p => !p.Enabled) && saved[openCodeIndex - 1].Id == "opencode"
+                    && saved[openCodeIndex - 1].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
             }
             catch (Exception error) { failure = error; }
         });
@@ -277,7 +257,7 @@ internal static class ProviderTests
         using var client = new HttpClient(new MockHandler(_ => throw new Exception("Demo must not send HTTP requests")));
         try
         {
-            foreach (var id in new[] { "opencode", "openrouter", "ollama" })
+            foreach (var id in new[] { "opencode" })
             {
                 var definition = Providers.All.Single(p => p.Id == id);
                 var preference = new ProviderPreference { Id = id };

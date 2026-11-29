@@ -622,16 +622,7 @@ internal sealed class TrayApp : ApplicationContext
                             graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
                             var destination = new Rectangle(left + margin + (logoSize - logoWidth) / 2,
                                 top + (height - logoHeight) / 2, logoWidth, logoHeight);
-                            if (provider.Definition.Id == "ollama" && _dark)
-                            {
-                                using var attributes = new ImageAttributes();
-                                attributes.SetColorMatrix(new ColorMatrix([
-                                    [-1, 0, 0, 0, 0], [0, -1, 0, 0, 0], [0, 0, -1, 0, 0],
-                                    [0, 0, 0, 1, 0], [1, 1, 1, 0, 1]
-                                ]));
-                                graphics.DrawImage(logo, destination, 0, 0, logo.Width, logo.Height, GraphicsUnit.Pixel, attributes);
-                            }
-                            else graphics.DrawImage(logo, destination);
+                            graphics.DrawImage(logo, destination);
                         }
                         else
                         {
