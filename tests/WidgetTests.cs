@@ -95,6 +95,15 @@ internal static class WidgetTests
         Check(FullscreenCandidate("Chrome_WidgetWin_1", "chrome"), "Fullscreen browser videos must still hide the widget");
         Check(FullscreenCandidate("UnrealWindow", "Game"), "Fullscreen games must still hide the widget");
 
+        var metricTag = type.GetMethod("MetricTag", BindingFlags.Static | BindingFlags.NonPublic)!;
+        string Tag(string? label) => (string)metricTag.Invoke(null, [label])!;
+        Check(Tag("5 horas") == "S", "5-hour session metric must map to S");
+        Check(Tag("Sesión") == "S", "Session metric must map to S");
+        Check(Tag("Semanal") == "W", "Weekly metric must map to W");
+        Check(Tag("Mensual") == "M", "Monthly metric must map to M");
+        Check(Tag("Presupuesto") == "", "Non-period metrics must not get a period tag");
+        Check(Tag(null) == "", "Missing metrics must not get a period tag");
+
         var isCaptureOverlay = type.GetMethod("IsCaptureOverlay", BindingFlags.Static | BindingFlags.NonPublic)!;
         bool CaptureOverlay(string? processName) => (bool)isCaptureOverlay.Invoke(null, [processName])!;
         Check(CaptureOverlay("SnippingTool"), "SnippingTool must hide the widget immediately");

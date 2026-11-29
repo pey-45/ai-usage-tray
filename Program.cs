@@ -316,9 +316,11 @@ internal sealed class TrayApp : ApplicationContext
         private readonly nint _foregroundHook;
         private readonly nint _reorderHook;
         private Font? _numberFont;
+        private Font? _tagFont;
         private Rectangle _layerBounds;
         private int _layoutDpi;
         private int _columnWidth;
+        private int _tagWidth;
         private bool _dark;
         private bool _needsBackground;
         private bool _hover;
@@ -404,17 +406,20 @@ internal sealed class TrayApp : ApplicationContext
             {
                 _layoutDpi = DeviceDpi;
                 _numberFont?.Dispose();
+                _tagFont?.Dispose();
                 _numberFont = new Font("Segoe UI", 15f * DeviceDpi / 96f, FontStyle.Bold, GraphicsUnit.Pixel);
+                _tagFont = new Font("Segoe UI", 10f * DeviceDpi / 96f, FontStyle.Regular, GraphicsUnit.Pixel);
                 using var measurement = new Bitmap(1, 1);
                 using var graphics = Graphics.FromImage(measurement);
                 using var format = StringFormat.GenericTypographic;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                _columnWidth = (int)Math.Ceiling(providers.SelectMany(p => p.Reading.Metrics.Take(2))
+                _columnWidth = (int)Math.Ceiling(providers.SelectMany(p => p.Reading.Metrics.Take(WidgetMetricCount(p)))
                     .Select(m => m.Text).Append("100%").Max(text => graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width));
+                _tagWidth = (int)Math.Ceiling(new[] { "S", "W", "M" }
+                    .Max(tag => graphics.MeasureString(tag, _tagFont, PointF.Empty, format).Width));
             }
 
-            int blockWidth = 3 * ScalePixel(8) + ScalePixel(20) + 2 * _columnWidth + ScalePixel(6);
-            int width = blockWidth * ((providers.Length + 1) / 2);
+            int width = ComputeWidgetWidth(providers);
             int height = Math.Max(1, (hasTaskbar ? taskbar.Bottom - taskbar.Top : ScalePixel(48)) - ScalePixel(6));
             nint notify = hasTaskbar ? FindWindowEx(tray, 0, "TrayNotifyWnd", null) : 0;
             var location = notify != 0 && GetWindowRect(notify, out var notification) && notification.Right > notification.Left
@@ -502,9 +507,41 @@ internal sealed class TrayApp : ApplicationContext
             Render();
         }
 
+        private static int WidgetMetricCount(ProviderState provider) =>
+            provider.Definition.Id == "opencode" ? 3 : 2;
+
+        private static string MetricTag(string? label) => label switch
+        {
+            "5 horas" or "Sesión" => "S",
+            "Semanal" => "W",
+            "Mensual" => "M",
+            _ => ""
+        };
+
+        private int MetricSlotWidth() => _columnWidth + ScalePixel(2) + _tagWidth;
+
+        private int ComputeBlockWidth(ProviderState[] providers, int blockIndex)
+        {
+            int first = blockIndex * 2;
+            int count = WidgetMetricCount(providers[first]);
+            if (first + 1 < providers.Length)
+                count = Math.Max(count, WidgetMetricCount(providers[first + 1]));
+            int slotWidth = MetricSlotWidth();
+            return 3 * ScalePixel(8) + ScalePixel(20) + count * slotWidth + Math.Max(0, count - 1) * ScalePixel(6);
+        }
+
+        private int ComputeWidgetWidth(ProviderState[] providers)
+        {
+            int total = 0;
+            int blocks = (providers.Length + 1) / 2;
+            for (int b = 0; b < blocks; b++)
+                total += ComputeBlockWidth(providers, b);
+            return total;
+        }
+
         private void Render()
         {
-            if (_layerBounds.IsEmpty || _numberFont is null)
+            if (_layerBounds.IsEmpty || _numberFont is null || _tagFont is null)
                 return;
 
             var location = _layerBounds.Location;
@@ -533,6 +570,7 @@ internal sealed class TrayApp : ApplicationContext
                 using (var bitmap = new Bitmap(size.Width, size.Height, size.Width * 4, PixelFormat.Format32bppPArgb, pixels))
                 using (var graphics = Graphics.FromImage(bitmap))
                 using (var alignment = StringFormat.GenericTypographic)
+                using (var tagAlignment = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
                 {
                     alignment.Alignment = StringAlignment.Far;
                     alignment.LineAlignment = StringAlignment.Center;
@@ -557,10 +595,19 @@ internal sealed class TrayApp : ApplicationContext
 
                     var providers = _tray.VisibleProviders;
                     int rows = Math.Min(2, providers.Length);
-                    int blockWidth = size.Width / Math.Max(1, (providers.Length + 1) / 2);
-                    for (int i = 0; i < providers.Length; i++)
-                        DrawRow(providers[i], (i / 2) * blockWidth, (i % 2) * size.Height / rows,
-                            size.Height / rows);
+                    int blocks = (providers.Length + 1) / 2;
+                    int blockLeft = 0;
+                    for (int b = 0; b < blocks; b++)
+                    {
+                        for (int r = 0; r < 2; r++)
+                        {
+                            int index = b * 2 + r;
+                            if (index >= providers.Length)
+                                break;
+                            DrawRow(providers[index], blockLeft, r * size.Height / rows, size.Height / rows);
+                        }
+                        blockLeft += ComputeBlockWidth(providers, b);
+                    }
 
                     void DrawRow(ProviderState provider, int left, int top, int height)
                     {
@@ -603,14 +650,20 @@ internal sealed class TrayApp : ApplicationContext
                             return;
                         }
 
-                        for (int i = 0; i < 2; i++)
+                        int metricCount = WidgetMetricCount(provider);
+                        int slotStep = MetricSlotWidth() + ScalePixel(6);
+                        int tagGap = ScalePixel(2);
+                        for (int i = 0; i < metricCount; i++)
                         {
                             var metric = provider.Reading.Metrics.ElementAtOrDefault(i);
                             var color = provider.Reading.Error is not null ? muted
                                 : metric?.Percent is { } percent ? UsageColor(percent, _dark)
                                 : _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
                             DrawNumber(metric?.Text ?? "--", color);
-                            column.X += _columnWidth + ScalePixel(6);
+                            string tag = MetricTag(metric?.Label);
+                            if (tag.Length > 0)
+                                DrawTag(tag, column.Right + tagGap, muted);
+                            column.X += slotStep;
                         }
 
                         void DrawNumber(string text, Color color)
@@ -622,6 +675,18 @@ internal sealed class TrayApp : ApplicationContext
                             using var number = new SolidBrush(color);
                             graphics.DrawString(text, _numberFont, shade, shadow, alignment);
                             graphics.DrawString(text, _numberFont, number, column, alignment);
+                        }
+
+                        void DrawTag(string tag, float x, Color color)
+                        {
+                            var rect = new RectangleF(x, top + ScalePixel(1), _tagWidth + ScalePixel(2), height);
+                            var shadow = rect;
+                            shadow.Offset(0, ScalePixel(1));
+                            using var shade = new SolidBrush(Color.FromArgb(_tray._refreshing ? 77 : 153,
+                                _dark ? Color.Black : Color.White));
+                            using var brush = new SolidBrush(color);
+                            graphics.DrawString(tag, _tagFont, shade, shadow, tagAlignment);
+                            graphics.DrawString(tag, _tagFont, brush, rect, tagAlignment);
                         }
                     }
                 }
@@ -650,6 +715,7 @@ internal sealed class TrayApp : ApplicationContext
                 if (_reorderHook != 0)
                     UnhookWinEvent(_reorderHook);
                 _numberFont?.Dispose();
+                _tagFont?.Dispose();
                 foreach (var logo in _logos.Values) logo.Dispose();
             }
             base.Dispose(disposing);
