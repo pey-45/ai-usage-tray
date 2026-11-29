@@ -27,7 +27,7 @@ internal sealed class TrayApp : ApplicationContext
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "UsageTray";
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-    private readonly UsageWidget _widget;
+    private UsageWidget _widget;
     private readonly ContextMenuStrip _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 1_000 };
     private readonly System.Windows.Forms.Timer _widgetTimer = new() { Interval = 500 };
@@ -53,7 +53,7 @@ internal sealed class TrayApp : ApplicationContext
         }
         _darkMode = preferences.DarkMode;
         SetProviders(preferences.Providers);
-        _widget = new UsageWidget(this);
+        _widget = CreateWidget();
         _menu.Items.Add("Actualizar ahora", null, async (_, _) => await RefreshAllAsync());
         // Leave the menu's input loop before showing a dialog with native popups.
         _menu.Items.Add("Configuración…", null, (_, _) => _widget.BeginInvoke(OpenConfiguration));
@@ -62,19 +62,37 @@ internal sealed class TrayApp : ApplicationContext
         _notification.ContextMenuStrip = _menu;
         _notification.DoubleClick += (_, _) => OpenConfiguration();
 
-        _widget.MouseClick += (_, args) =>
+        _clickTimer.Tick += (_, _) =>
+        {
+            _clickTimer.Stop();
+            TogglePanel();
+        };
+        _widgetTimer.Tick += (_, _) =>
+        {
+            if (_widget.IsDisposed && !_closing)
+                _widget = CreateWidget();
+            _widget.UpdatePosition();
+        };
+        _refreshTimer.Tick += async (_, _) => await RefreshAllAsync(manual: false);
+        Application.Idle += Start;
+    }
+
+    private UsageWidget CreateWidget()
+    {
+        var widget = new UsageWidget(this);
+        widget.MouseClick += (_, args) =>
         {
             if (args.Button == MouseButtons.Left)
                 _clickTimer.Start();
             else if (args.Button == MouseButtons.Right)
                 ShowContextMenu(args.Location);
         };
-        _widget.MouseDown += (_, args) =>
+        widget.MouseDown += (_, args) =>
         {
             if (args.Button == MouseButtons.Left && args.Clicks == 2)
                 _clickTimer.Stop();
         };
-        _widget.MouseDoubleClick += async (_, args) =>
+        widget.MouseDoubleClick += async (_, args) =>
         {
             if (args.Button == MouseButtons.Left)
             {
@@ -82,14 +100,7 @@ internal sealed class TrayApp : ApplicationContext
                 await RefreshAllAsync();
             }
         };
-        _clickTimer.Tick += (_, _) =>
-        {
-            _clickTimer.Stop();
-            TogglePanel();
-        };
-        _widgetTimer.Tick += (_, _) => _widget.UpdatePosition();
-        _refreshTimer.Tick += async (_, _) => await RefreshAllAsync(manual: false);
-        Application.Idle += Start;
+        return widget;
     }
 
     private void ShowContextMenu(Point location)
@@ -268,6 +279,9 @@ internal sealed class TrayApp : ApplicationContext
         private const uint SwpNoSize = 0x0001;
         private const uint SwpNoMove = 0x0002;
         private const uint SwpNoActivate = 0x0010;
+        private const uint SwpNoOwnerZOrder = 0x0200;
+        private const int GwlpHwndParent = -8;
+        private const uint GwOwner = 4;
         private const uint EventSystemForeground = 0x0003;
         private const uint EventObjectReorder = 0x8004;
         private const uint WinEventOutOfContext = 0;
@@ -290,8 +304,9 @@ internal sealed class TrayApp : ApplicationContext
         private bool _dark;
         private bool _needsBackground;
         private bool _hover;
-        private bool _taskbarWasHidden;
-        private bool _wasFullscreen;
+        private long? _taskbarHiddenSince;
+        private long? _fullscreenSince;
+        private nint _fullscreenWindow;
 
         public UsageWidget(TrayApp tray)
         {
@@ -349,10 +364,9 @@ internal sealed class TrayApp : ApplicationContext
             var taskbar = new WindowRect();
             bool hasTaskbar = tray != 0 && GetWindowRect(tray, out taskbar);
             bool taskbarHidden = hasTaskbar && taskbar.Top >= screen.Bounds.Bottom - 2;
-            bool fullscreen = IsFullscreen(screen.Bounds);
-            bool hide = (taskbarHidden && _taskbarWasHidden) || (fullscreen && _wasFullscreen);
-            _taskbarWasHidden = taskbarHidden;
-            _wasFullscreen = fullscreen;
+            nint foreground = GetForegroundWindow();
+            bool hide = ShouldHide(taskbarHidden, IsFullscreen(foreground, screen.Bounds) ? foreground : 0,
+                Environment.TickCount64);
             if (hide)
             {
                 _hover = false;
@@ -407,10 +421,31 @@ internal sealed class TrayApp : ApplicationContext
             void RaiseAboveTaskbar()
             {
                 // The widget can own the settings dialog, so preserve the popup z-order while it is open.
-                if (!_tray._configuring)
-                    SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+                if (_tray._configuring)
+                    return;
+                // Owning the top-level widget by Shell_TrayWnd keeps it above the taskbar even when
+                // the taskbar or shell flyouts (such as Quick Settings) are active.
+                if (tray != 0 && GetWindow(handle, GwOwner) != tray)
+                    SetOwnerWindow(handle, tray);
+                SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
             }
         }
+
+        private bool ShouldHide(bool taskbarHidden, nint fullscreenWindow, long now)
+        {
+            if (!taskbarHidden) _taskbarHiddenSince = null;
+            else _taskbarHiddenSince ??= now;
+            if (fullscreenWindow == 0 || fullscreenWindow != _fullscreenWindow) _fullscreenSince = null;
+            if (fullscreenWindow != 0) _fullscreenSince ??= now;
+            _fullscreenWindow = fullscreenWindow;
+            return (_taskbarHiddenSince is { } taskbarSince && now - taskbarSince >= 500)
+                || (_fullscreenSince is { } fullscreenSince && now - fullscreenSince >= 500);
+        }
+
+        private static nint SetOwnerWindow(nint window, nint owner) =>
+            nint.Size == 8
+                ? SetWindowLongPtrW(window, GwlpHwndParent, owner)
+                : SetWindowLongW(window, GwlpHwndParent, owner);
 
         protected override void OnMouseEnter(EventArgs e)
         {
@@ -604,9 +639,8 @@ internal sealed class TrayApp : ApplicationContext
             return logos;
         }
 
-        private static bool IsFullscreen(Rectangle screen)
+        private static bool IsFullscreen(nint foreground, Rectangle screen)
         {
-            nint foreground = GetForegroundWindow();
             if (foreground == 0 || !IsWindowVisible(foreground) || IsZoomed(foreground)
                 || !GetWindowRect(foreground, out var bounds)
                 || bounds.Left != screen.Left || bounds.Top != screen.Top
@@ -620,9 +654,46 @@ internal sealed class TrayApp : ApplicationContext
 
             var name = new StringBuilder(256);
             GetClassName(foreground, name, name.Capacity);
-            return name.ToString() is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+            string className = name.ToString();
+            if (!IsFullscreenCandidate(className, null))
+                return false;
+
+            return IsFullscreenCandidate(className, GetProcessName(pid));
+        }
+
+        private static bool IsFullscreenCandidate(string className, string? processName)
+        {
+            if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
                 or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" or "Windows.UI.Core.CoreWindow"
-                or "XamlExplorerHostIslandWindow");
+                or "XamlExplorerHostIslandWindow" or "ControlCenterWindow" or "Shell_InputSwitchTopLevelWindow"
+                or "Shell_Dialog" or "MultitaskingViewFrame" or "TaskListThumbnailWnd" or "TaskListOverlayWnd")
+                return false;
+
+            if (string.IsNullOrEmpty(processName))
+                return true;
+
+            return !processName.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("ShellHost", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("SearchHost", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("SearchApp", StringComparison.OrdinalIgnoreCase)
+                && !processName.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static string? GetProcessName(uint pid)
+        {
+            if (pid == 0)
+                return null;
+            try
+            {
+                using var process = System.Diagnostics.Process.GetProcessById((int)pid);
+                return process.ProcessName;
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -716,6 +787,15 @@ internal sealed class TrayApp : ApplicationContext
         [DllImport("user32.dll")]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int cx, int cy, uint flags);
+
+        [DllImport("user32.dll")]
+        private static extern nint GetWindow(nint window, uint command);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        private static extern nint SetWindowLongPtrW(nint window, int index, nint newValue);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+        private static extern nint SetWindowLongW(nint window, int index, nint newValue);
     }
 
 }

@@ -88,3 +88,4 @@ foreach (var mode in new[] { "eof", "error", "hang" })
 }
 Console.WriteLine("OK: windows, model selection, handshake, notifications, stderr, EOF, RPC errors and timeout.");
 await ProviderTests.RunAsync();
+WidgetTests.Run();
