@@ -99,7 +99,9 @@ internal static class WidgetTests
         string Tag(string? label) => (string)metricTag.Invoke(null, [label])!;
         Check(Tag("5 horas") == "S", "5-hour session metric must map to S");
         Check(Tag("Sesión") == "S", "Session metric must map to S");
+        Check(Tag("Gemini · 5 horas") == "S", "Gemini 5-hour metric must map to S");
         Check(Tag("Semanal") == "W", "Weekly metric must map to W");
+        Check(Tag("Gemini · Semanal") == "W", "Gemini weekly metric must map to W");
         Check(Tag("Mensual") == "M", "Monthly metric must map to M");
         Check(Tag("Presupuesto") == "", "Non-period metrics must not get a period tag");
         Check(Tag(null) == "", "Missing metrics must not get a period tag");

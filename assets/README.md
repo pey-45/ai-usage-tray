@@ -22,6 +22,8 @@ sin modificar; al dibujarlos se mantienen sus proporciones.
   `https://ollama.com/public/ollama.png`. La variante para fondo oscuro se invierte al dibujarla
   para mostrar el símbolo en blanco, conservando la transparencia. Todos los logos se dibujan
   en una caja máxima de 16 × 16 píxeles lógicos, respetando sus proporciones.
+- `gemini-dark.png` y `gemini-light.png`: icono monocromo de estrella de cuatro puntas (64 × 64 px)
+  para fondo oscuro (blanco) y claro (grafito `#1C1C1C`).
 
 Las marcas y los iconos pertenecen a Anthropic, OpenAI, Anomaly y OpenRouter, respectivamente.
 Este proyecto es independiente y no está afiliado a estas empresas.

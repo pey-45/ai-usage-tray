@@ -10,7 +10,8 @@ namespace UsageTray;
 internal sealed record ProviderDefinition(string Id, string Name, string Initials, bool NeedsKey,
     string Help, string? IconPrefix = null);
 
-internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null);
+internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null,
+    bool ShowInWidget = true);
 internal sealed record ProviderReading(IReadOnlyList<UsageMetric> Metrics, string? Error = null, DateTimeOffset? RetryAt = null,
     bool IsDemo = false);
 
@@ -120,6 +121,7 @@ internal static class Providers
     public static readonly ProviderDefinition[] All = [
         new("claude", "Claude", "Cl", false, "Usa la sesión de Claude Code. Inicia sesión con claude auth login.", "claude"),
         new("codex", "Codex", "Cx", false, "Usa la sesión de ChatGPT de Codex Desktop o CLI.", "codex"),
+        new("gemini", "Gemini", "Gm", false, "Usa la sesión de Antigravity CLI (agy). Inicia sesión una vez abriendo agy; después se consulta solo, sin gastar cuota.", "gemini"),
         new("opencode", "OpenCode Go", "Go", true, "Introduce tu API key de OpenCode Go. Muestra 5 horas, semana y mes.", "opencode"),
         new("openrouter", "OpenRouter", "OR", true, "Introduce una API key de OpenRouter. Muestra gasto mensual y presupuesto restante de esa clave, en USD, no el saldo global.", "openrouter"),
         new("ollama", "Ollama Cloud", "Ol", true, "Introduce una API key de ollama.com/settings/keys. Muestra los créditos del plan y comprados. También admite límites de planes antiguos.", "ollama")
@@ -133,6 +135,7 @@ internal static class Providers
         {
             if (definition.Id == "claude") return FromWindows(await UsageSources.ReadClaudeAsync());
             if (definition.Id == "codex") return FromWindows(await CodexUsageSource.ReadAsync());
+            if (definition.Id == "gemini") return await AntigravityUsageSource.ReadAsync();
             if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
                 && DemoReading(definition.Id, DateTimeOffset.UtcNow) is { } demo) return demo;
             var key = preference.ReadKey();

@@ -124,7 +124,51 @@ internal static class ProviderTests
             return new(HttpStatusCode.OK) { Content = new StringContent(ollama.RootElement.GetRawText()) };
         }));
         Check((await Providers.ReadAsync(Providers.All.Single(p => p.Id == "ollama"), ollamaPreference, ollamaClient)).Metrics[0].Text == "$72.50", "Ollama HTTP integration");
-        Console.WriteLine("OK: Go/OpenRouter parsing, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
+
+        // Gemini (Antigravity) default position, `agy -p "/usage"` parsing and widget/panel split
+        Check(Providers.All[0].Id == "claude" && Providers.All[1].Id == "codex" && Providers.All[2].Id == "gemini",
+            "Gemini must appear right after Claude and Codex by default");
+        Check(AntigravityUsageSource.UsageArguments.SequenceEqual(["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"]),
+            "Gemini must query agy's non-interactive /usage command");
+        string agyUsage = """
+        {"conversation_id":"","status":"SUCCESS","response":"...","num_turns":0,
+         "command":{"name":"usage","data":{"groups":[
+          {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0.96,"reset_time":"2026-12-06T00:00:00Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.92,"reset_time":"2026-11-29T15:00:00Z"}]},
+          {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":0.92,"reset_time":"2026-12-06T00:00:00Z"},
+            {"id":"3p-5h","window":"5h","remaining_fraction":0.95,"reset_time":"2026-11-29T15:30:00Z"},
+            {"id":"3p-other","window":"5h","remaining_fraction":0.0,"disabled":true}]}]}}}
+        """;
+        var parsed = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 11, 29, 11, 0, 0, TimeSpan.Zero));
+        Check(parsed.Error is null && parsed.Metrics.Count == 4, "Gemini must parse 4 metrics (Gemini + Claude/GPT)");
+        Check(parsed.Metrics[0] is { Label: "Gemini · 5 horas", Text: "8%", ShowInWidget: true }, "Gemini 5h metric mismatch");
+        Check(parsed.Metrics[1] is { Label: "Gemini · Semanal", Text: "4%", ShowInWidget: true }, "Gemini weekly metric mismatch");
+        Check(parsed.Metrics[2] is { Label: "Claude y GPT · 5 horas", Text: "5%", ShowInWidget: false }, "Claude/GPT 5h must be popup-only");
+        Check(parsed.Metrics[3] is { Label: "Claude y GPT · Semanal", Text: "8%", ShowInWidget: false }, "Claude/GPT weekly must be popup-only");
+        Check(parsed.Metrics[0].ResetAt == new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero), "Gemini reset time must be kept");
+        var afterReset = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
+        Check(afterReset.Metrics.All(m => m.Percent == 0), "Expired reset windows must clamp used percent to 0");
+        Check(AntigravityUsageSource.ParseUsage("""{"status":"SUCCESS","response":"hi","num_turns":1}""", DateTimeOffset.UtcNow).Error is not null,
+            "A model reply instead of the /usage payload must be reported as an error");
+
+        var agyDir = Path.Combine(Path.GetTempPath(), $"usage-tray-agy-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(agyDir);
+        try
+        {
+            var agyOutput = Path.Combine(agyDir, "usage.json");
+            File.WriteAllText(agyOutput, agyUsage.ReplaceLineEndings(""));
+            var fromProcess = await AntigravityUsageSource.ReadFromProcessAsync(
+                new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "type", agyOutput } });
+            Check(fromProcess.Error is null && fromProcess.Metrics.Count == 4, "Gemini must read the /usage payload from agy's stdout");
+            var apiKeyMode = await AntigravityUsageSource.ReadFromProcessAsync(
+                new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "exit", "2" } });
+            Check(apiKeyMode.Error?.Contains("API key") == true, "agy exit code 2 (API key mode) must explain the missing account quota");
+        }
+        finally { Directory.Delete(agyDir, true); }
+
+        Console.WriteLine("OK: Go/OpenRouter/Gemini parsing, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
     }
 
     public static void Preview(string directory)
@@ -140,9 +184,10 @@ internal static class ProviderTests
                     UpdatedAt = DateTimeOffset.Now,
                     Reading = new([new("5 horas", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75)])
                 }).ToArray();
-                states[2].Reading = new([new("5 horas", "30%", 30), new("Semanal", "75%", 75), new("Mensual", "50%", 50)]);
-                states[3].Reading = new([new("Gasto mensual", "$12.34"), new("Presupuesto restante de la clave", "$40.00"), new("Presupuesto consumido", "60%", 60)]);
-                states[4].Reading = new([new("Créditos del plan restantes", "$72.50"), new("Créditos comprados restantes", "$25.00"), new("Consumo del periodo", "28%", 27.5)]);
+                states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
+                states.Single(s => s.Definition.Id == "opencode").Reading = new([new("5 horas", "30%", 30), new("Semanal", "75%", 75), new("Mensual", "50%", 50)]);
+                states.Single(s => s.Definition.Id == "openrouter").Reading = new([new("Gasto mensual", "$12.34"), new("Presupuesto restante de la clave", "$40.00"), new("Presupuesto consumido", "60%", 60)]);
+                states.Single(s => s.Definition.Id == "ollama").Reading = new([new("Créditos del plan restantes", "$72.50"), new("Créditos comprados restantes", "$25.00"), new("Consumo del periodo", "28%", 27.5)]);
                 using var form = new ConfigurationForm(states, null, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
@@ -200,7 +245,8 @@ internal static class ProviderTests
                 theme.SelectedIndex = 2;
                 tabs.SelectedIndex = 0;
                 foreach (ListViewItem item in list.Items) item.Selected = false;
-                list.Items[3].Selected = true;
+                int openRouterIndex = list.Items.Cast<ListViewItem>().ToList().FindIndex(i => ((ProviderPreference)i.Tag!).Id == "openrouter");
+                list.Items[openRouterIndex].Selected = true;
                 Application.DoEvents();
                 controls.OfType<TextBox>().Single().Text = "ui-test-key";
                 controls.OfType<Button>().Single(b => b.Text == "Subir").PerformClick();
@@ -212,8 +258,8 @@ internal static class ProviderTests
                 controls.OfType<Button>().Single(b => b.Text == "Guardar").PerformClick();
                 var saved = savedSettings?.Providers;
                 Check(savedSettings?.DarkMode == true && savedStartup == false, "Configuration UI failed to save theme or startup");
-                Check(saved is not null && saved.All(p => !p.Enabled) && saved[2].Id == "openrouter"
-                    && saved[2].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
+                Check(saved is not null && saved.All(p => !p.Enabled) && saved[openRouterIndex - 1].Id == "openrouter"
+                    && saved[openRouterIndex - 1].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
             }
             catch (Exception error) { failure = error; }
         });

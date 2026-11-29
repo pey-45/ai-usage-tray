@@ -413,7 +413,7 @@ internal sealed class TrayApp : ApplicationContext
                 using var graphics = Graphics.FromImage(measurement);
                 using var format = StringFormat.GenericTypographic;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                _columnWidth = (int)Math.Ceiling(providers.SelectMany(p => p.Reading.Metrics.Take(WidgetMetricCount(p)))
+                _columnWidth = (int)Math.Ceiling(providers.SelectMany(p => p.Reading.Metrics.Where(m => m.ShowInWidget).Take(WidgetMetricCount(p)))
                     .Select(m => m.Text).Append("100%").Max(text => graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width));
                 _tagWidth = (int)Math.Ceiling(new[] { "S", "W", "M" }
                     .Max(tag => graphics.MeasureString(tag, _tagFont, PointF.Empty, format).Width));
@@ -512,8 +512,8 @@ internal sealed class TrayApp : ApplicationContext
 
         private static string MetricTag(string? label) => label switch
         {
-            "5 horas" or "Sesión" => "S",
-            "Semanal" => "W",
+            "5 horas" or "Sesión" or "Gemini · 5 horas" or "Gemini · Sesión" => "S",
+            "Semanal" or "Gemini · Semanal" => "W",
             "Mensual" => "M",
             _ => ""
         };
@@ -651,11 +651,12 @@ internal sealed class TrayApp : ApplicationContext
                         }
 
                         int metricCount = WidgetMetricCount(provider);
+                        var widgetMetrics = provider.Reading.Metrics.Where(m => m.ShowInWidget).ToArray();
                         int slotStep = MetricSlotWidth() + ScalePixel(6);
                         int tagGap = ScalePixel(2);
                         for (int i = 0; i < metricCount; i++)
                         {
-                            var metric = provider.Reading.Metrics.ElementAtOrDefault(i);
+                            var metric = widgetMetrics.ElementAtOrDefault(i);
                             var color = provider.Reading.Error is not null ? muted
                                 : metric?.Percent is { } percent ? UsageColor(percent, _dark)
                                 : _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
