@@ -121,7 +121,7 @@ internal static class Providers
         new("claude", "Claude", "Cl", false, "Usa la sesión de Claude Code. Inicia sesión con claude auth login.", "claude"),
         new("codex", "Codex", "Cx", false, "Usa la sesión de ChatGPT de Codex Desktop o CLI.", "codex"),
         new("gemini", "Gemini", "Gm", false, "Usa la sesión de Antigravity CLI (agy). Inicia sesión una vez abriendo agy; después se consulta solo, sin gastar cuota.", "gemini"),
-        new("opencode", "OpenCode Go", "Go", true, "Introduce tu API key de OpenCode Go. Muestra 5 horas, semana y mes.", "opencode")
+        new("opencode", "OpenCode Go", "Go", true, "Introduce tu API key de OpenCode Go. Muestra sesión, semanal y mensual.", "opencode")
     ];
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(15) };
 
@@ -170,7 +170,7 @@ internal static class Providers
     private static ProviderReading? DemoReading(string id, DateTimeOffset now) => id switch
     {
         "opencode" => new([
-            Percentage("5 horas", 91, now.AddHours(2)),
+            Percentage("Sesión", 91, now.AddHours(2)),
             Percentage("Semanal", 78, now.AddDays(3)),
             Percentage("Mensual", 36, now.AddDays(12))
         ], IsDemo: true),
@@ -180,7 +180,7 @@ internal static class Providers
     internal static ProviderReading FromWindows(UsageReading reading)
     {
         var metrics = new List<UsageMetric>();
-        if (reading.Session is { } session) metrics.Add(Percentage("5 horas", session.Percent, session.ResetAt));
+        if (reading.Session is { } session) metrics.Add(Percentage("Sesión", session.Percent, session.ResetAt));
         if (reading.Week is { } week) metrics.Add(Percentage("Semanal", week.Percent, week.ResetAt));
         return new(metrics, reading.Error, reading.RetryAt);
     }
@@ -189,7 +189,7 @@ internal static class Providers
     {
         var usage = root.GetProperty("usage");
         var metrics = new List<UsageMetric>();
-        foreach (var (id, label) in new[] { ("rolling", "5 horas"), ("weekly", "Semanal"), ("monthly", "Mensual") })
+        foreach (var (id, label) in new[] { ("rolling", "Sesión"), ("weekly", "Semanal"), ("monthly", "Mensual") })
         {
             if (!usage.TryGetProperty(id, out var window) || window.ValueKind == JsonValueKind.Null) continue;
             var percent = window.GetProperty("percent").GetDouble();

@@ -17,7 +17,12 @@ internal static class ProviderTests
         "weekly":{"percent":100,"resetsAt":"2026-12-01T00:00:00Z"},"monthly":{"percent":50,"resetsAt":null}}}
         """);
         var reading = Providers.ParseOpenCode(go.RootElement);
-        Check(reading.Metrics.Count == 3 && reading.Metrics[0].Percent == 30 && reading.Metrics[2].ResetAt is null, "Go windows or null resets");
+        Check(reading.Metrics.Count == 3 && reading.Metrics[0].Label == "Sesión" && reading.Metrics[0].Percent == 30
+            && reading.Metrics[1].Label == "Semanal" && reading.Metrics[2].Label == "Mensual" && reading.Metrics[2].ResetAt is null,
+            "Go windows, labels or null resets");
+        var fromWindows = Providers.FromWindows(new(new(40, null), new(70, null)));
+        Check(fromWindows.Metrics[0].Label == "Sesión" && fromWindows.Metrics[1].Label == "Semanal",
+            "Claude/Codex metric labels must use Sesión and Semanal");
         using var absent = JsonDocument.Parse("""{"usage":{}}""");
         Check(Providers.ParseOpenCode(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
 
@@ -118,9 +123,9 @@ internal static class ProviderTests
         """;
         var parsed = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 11, 29, 11, 0, 0, TimeSpan.Zero));
         Check(parsed.Error is null && parsed.Metrics.Count == 4, "Gemini must parse 4 metrics (Gemini + Claude/GPT)");
-        Check(parsed.Metrics[0] is { Label: "Gemini · 5 horas", Text: "8%", ShowInWidget: true }, "Gemini 5h metric mismatch");
+        Check(parsed.Metrics[0] is { Label: "Gemini · Sesión", Text: "8%", ShowInWidget: true }, "Gemini session metric mismatch");
         Check(parsed.Metrics[1] is { Label: "Gemini · Semanal", Text: "4%", ShowInWidget: true }, "Gemini weekly metric mismatch");
-        Check(parsed.Metrics[2] is { Label: "Claude y GPT · 5 horas", Text: "5%", ShowInWidget: false }, "Claude/GPT 5h must be popup-only");
+        Check(parsed.Metrics[2] is { Label: "Claude y GPT · Sesión", Text: "5%", ShowInWidget: false }, "Claude/GPT session must be popup-only");
         Check(parsed.Metrics[3] is { Label: "Claude y GPT · Semanal", Text: "8%", ShowInWidget: false }, "Claude/GPT weekly must be popup-only");
         Check(parsed.Metrics[0].ResetAt == new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero), "Gemini reset time must be kept");
         var afterReset = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
@@ -143,7 +148,15 @@ internal static class ProviderTests
         }
         finally { Directory.Delete(agyDir, true); }
 
-        Console.WriteLine("OK: Go/Gemini parsing, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
+        var localNow = new DateTimeOffset(2024, 12, 26, 12, 0, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2024, 12, 26, 12, 0, 0)));
+        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, localNow.Offset), localNow) == "Reinicio 21:10",
+            "Same-day reset must show only the time without colon");
+        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, localNow.Offset), localNow) == "Reinicio mañana 13:30",
+            "Next-day reset must show mañana and time");
+        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, localNow.Offset), localNow) == "Reinicio lun 30/12 23:59",
+            "Later reset must show abbreviated weekday, date and time without colon or trailing dot");
+
+        Console.WriteLine("OK: Go/Gemini parsing, reset formatting, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
     }
 
     public static void Preview(string directory)
@@ -157,10 +170,13 @@ internal static class ProviderTests
                 Directory.CreateDirectory(directory);
                 var states = Providers.All.Select(d => new ProviderState(d, new() { Id = d.Id, Enabled = true }) {
                     UpdatedAt = DateTimeOffset.Now,
-                    Reading = new([new("5 horas", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75)])
+                    Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(1).AddHours(1))])
                 }).ToArray();
+                states.Single(s => s.Definition.Id == "claude").Reading = states.Single(s => s.Definition.Id == "claude").Reading with {
+                    Error = "limitado hasta 14:30", RetryAt = DateTimeOffset.Now.AddMinutes(10)
+                };
                 states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
-                states.Single(s => s.Definition.Id == "opencode").Reading = new([new("5 horas", "30%", 30), new("Semanal", "75%", 75), new("Mensual", "50%", 50)]);
+                states.Single(s => s.Definition.Id == "opencode").Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(3)), new("Mensual", "50%", 50, DateTimeOffset.Now.AddDays(12))]);
                 using var form = new ConfigurationForm(states, null, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
@@ -169,6 +185,8 @@ internal static class ProviderTests
                 form.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
                 image.Save(Path.Combine(directory, "providers.png"));
                 using var panel = new ProviderPanel(states, new Rectangle(900, 1000, 300, 48), () => Task.CompletedTask, () => { });
+                Check(panel.FormBorderStyle == FormBorderStyle.None && string.IsNullOrEmpty(panel.Text),
+                    "Panel must not have a title bar or caption");
                 panel.Opacity = 0;
                 panel.Show();
                 Application.DoEvents();
@@ -182,6 +200,12 @@ internal static class ProviderTests
                 var panelTexts = Descendants(scrolling.Items).OfType<Label>().Select(l => l.Text).ToArray();
                 Check(!panelTexts.Any(t => t.Contains("OpenRouter") || t.Contains("Ollama")),
                     "Removed providers must not appear in ProviderPanel");
+                Check(!panelTexts.Any(t => t.Contains("Consultado a las", StringComparison.OrdinalIgnoreCase)
+                    || t.Contains("limitado hasta", StringComparison.OrdinalIgnoreCase)
+                    || t.Contains("último dato válido", StringComparison.OrdinalIgnoreCase)),
+                    "Query tracking and rate-limit timestamps must be hidden from ProviderPanel");
+                Check(!panelTexts.Any(t => t.StartsWith("Reinicio:", StringComparison.Ordinal)),
+                    "Reset labels must not include a colon");
                 scrolling.ScrollWheel(-30, 3);
                 scrolling.ScrollWheel(-30, 3);
                 scrolling.ScrollWheel(-30, 3);

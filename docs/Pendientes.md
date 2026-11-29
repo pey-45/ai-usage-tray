@@ -13,9 +13,9 @@
 
 ## Diseño y textos
 
-- [ ] **Acercar los porcentajes al icono de su proveedor.** Reducir el espacio entre el icono y las cifras para que se lean como un grupo.
-- [ ] **Simplificar los nombres de las métricas.** Usar «Sesión», «Semanal», «Mensual» y «Presupuesto» donde corresponda. Sustituir «5 horas» por «Sesión».
-- [ ] **Simplificar las horas de reinicio.** Escribir «Reinicio» sin dos puntos. Si el reinicio es hoy, mostrar solo la hora. Si es mañana, añadir «mañana». Para fechas posteriores, mostrar el día de la semana abreviado y la fecha. Ejemplos: «Reinicio 21:10», «Reinicio mañana 13:30» y «Reinicio lun 30/12 23:59».
-- [ ] **Ocultar los mensajes de seguimiento de consultas.** Quitar del panel la hora de la última actualización y los textos «Limitado hasta las…» y «Consultado a las…». Mantener el control interno de los intervalos de consulta.
-- [ ] **Reforzar la jerarquía visual del panel.** Dar prioridad al nombre del proveedor y al valor de cada métrica. Usar tamaños, pesos y espacios consistentes para distinguirlos de las etiquetas y las horas de reinicio.
-- [ ] **Quitar la barra de título del panel de uso.** Eliminar «Uso de IA» y el botón de cierre. El panel debe cerrarse al hacer clic fuera.
+- [x] **Acercar los porcentajes al icono de su proveedor.** Reducir el espacio entre el icono y las cifras para que se lean como un grupo.
+- [x] **Simplificar los nombres de las métricas.** Usar «Sesión», «Semanal», «Mensual» y «Presupuesto» donde corresponda. Sustituir «5 horas» por «Sesión».
+- [x] **Simplificar las horas de reinicio.** Escribir «Reinicio» sin dos puntos. Si el reinicio es hoy, mostrar solo la hora. Si es mañana, añadir «mañana». Para fechas posteriores, mostrar el día de la semana abreviado y la fecha. Ejemplos: «Reinicio 21:10», «Reinicio mañana 13:30» y «Reinicio lun 30/12 23:59».
+- [x] **Ocultar los mensajes de seguimiento de consultas.** Quitar del panel la hora de la última actualización y los textos «Limitado hasta las…» y «Consultado a las…». Mantener el control interno de los intervalos de consulta.
+- [x] **Reforzar la jerarquía visual del panel.** Dar prioridad al nombre del proveedor y al valor de cada métrica. Usar tamaños, pesos y espacios consistentes para distinguirlos de las etiquetas y las horas de reinicio.
+- [x] **Quitar la barra de título del panel de uso.** Eliminar «Uso de IA» y el botón de cierre. El panel debe cerrarse al hacer clic fuera.

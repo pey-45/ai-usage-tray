@@ -95,9 +95,9 @@ internal static class AntigravityUsageSource
     }
 
     internal static ProviderReading DemoReading(DateTimeOffset now) => new([
-        Metric("Gemini · 5 horas", 8, now.AddHours(3).AddMinutes(59), showInWidget: true),
+        Metric("Gemini · Sesión", 8, now.AddHours(3).AddMinutes(59), showInWidget: true),
         Metric("Gemini · Semanal", 4, now.AddDays(6).AddHours(13), showInWidget: true),
-        Metric("Claude y GPT · 5 horas", 5, now.AddHours(4).AddMinutes(23), showInWidget: false),
+        Metric("Claude y GPT · Sesión", 5, now.AddHours(4).AddMinutes(23), showInWidget: false),
         Metric("Claude y GPT · Semanal", 8, now.AddDays(6).AddHours(13), showInWidget: false)
     ], IsDemo: true);
 
@@ -155,9 +155,9 @@ internal static class AntigravityUsageSource
         }
 
         var metrics = new List<UsageMetric>();
-        if (gemini5h is { } g5) metrics.Add(Metric("Gemini · 5 horas", g5.UsedPercent, g5.ResetAt, showInWidget: true));
+        if (gemini5h is { } g5) metrics.Add(Metric("Gemini · Sesión", g5.UsedPercent, g5.ResetAt, showInWidget: true));
         if (geminiWeekly is { } gw) metrics.Add(Metric("Gemini · Semanal", gw.UsedPercent, gw.ResetAt, showInWidget: true));
-        if (partner5h is { } p5) metrics.Add(Metric("Claude y GPT · 5 horas", p5.UsedPercent, p5.ResetAt, showInWidget: false));
+        if (partner5h is { } p5) metrics.Add(Metric("Claude y GPT · Sesión", p5.UsedPercent, p5.ResetAt, showInWidget: false));
         if (partnerWeekly is { } pw) metrics.Add(Metric("Claude y GPT · Semanal", pw.UsedPercent, pw.ResetAt, showInWidget: false));
 
         return metrics.Count == 0
