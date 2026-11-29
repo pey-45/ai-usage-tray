@@ -8,6 +8,8 @@ namespace UsageTray;
 
 internal static class CodexUsageSource
 {
+    internal static readonly string[] ServerArguments = ["-c", "check_for_update_on_startup=false", "app-server"];
+
     public static async Task<UsageReading> ReadAsync()
     {
         try
@@ -16,7 +18,7 @@ internal static class CodexUsageSource
             if (executable is null)
                 return new(Error: "Instala Codex o Codex CLI");
 
-            return await ReadFromProcessAsync(new ProcessStartInfo(executable, "app-server"));
+            return await ReadFromProcessAsync(CreateStartInfo(executable));
         }
         catch (OperationCanceledException) { return new(Error: "Codex tardó demasiado"); }
         catch (Win32Exception) { return new(Error: "No se pudo ejecutar Codex"); }
@@ -30,11 +32,21 @@ internal static class CodexUsageSource
         }
     }
 
+    internal static ProcessStartInfo CreateStartInfo(string executable)
+    {
+        var startInfo = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = Path.GetTempPath()
+        };
+        SilentProcessJob.ConfigureHidden(startInfo);
+        foreach (var argument in ServerArguments) startInfo.ArgumentList.Add(argument);
+        return startInfo;
+    }
+
     internal static async Task<UsageReading> ReadFromProcessAsync(ProcessStartInfo startInfo,
         TimeSpan? timeout = null)
     {
-        startInfo.CreateNoWindow = true;
-        startInfo.UseShellExecute = false;
+        SilentProcessJob.ConfigureHidden(startInfo);
         startInfo.RedirectStandardInput = true;
         startInfo.RedirectStandardOutput = true;
         startInfo.RedirectStandardError = true;
@@ -43,6 +55,7 @@ internal static class CodexUsageSource
         using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(20));
         var token = cancellation.Token;
         using var process = Process.Start(startInfo) ?? throw new IOException("Codex no arrancó.");
+        using var job = SilentProcessJob.Attach(process);
         // Drain diagnostics without retaining credentials or allowing a full stderr pipe to block RPC.
         var diagnostics = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
         try

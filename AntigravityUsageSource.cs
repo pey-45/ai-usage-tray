@@ -24,18 +24,11 @@ internal static class AntigravityUsageSource
             if (executable is null)
                 return new([], "Instala Antigravity CLI (agy) e inicia sesión");
 
-            var startInfo = new ProcessStartInfo(executable)
-            {
-                WorkingDirectory = Path.GetTempPath()
-            };
-            foreach (var argument in UsageArguments) startInfo.ArgumentList.Add(argument);
             // Keep agy from leaving a new log file in ~/.gemini/antigravity-cli/log on every poll.
             Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
             try { File.Delete(LogFilePath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-            startInfo.ArgumentList.Add("--log-file");
-            startInfo.ArgumentList.Add(LogFilePath);
 
-            return await ReadFromProcessAsync(startInfo);
+            return await ReadFromProcessAsync(CreateStartInfo(executable, LogFilePath));
         }
         catch (OperationCanceledException) { return new([], "Antigravity tardó demasiado"); }
         catch (Win32Exception) { return new([], "No se pudo ejecutar agy"); }
@@ -44,16 +37,33 @@ internal static class AntigravityUsageSource
         catch (JsonException) { return new([], "Respuesta de Antigravity inesperada"); }
     }
 
+    internal static ProcessStartInfo CreateStartInfo(string executable, string logFilePath)
+    {
+        var startInfo = new ProcessStartInfo(executable)
+        {
+            WorkingDirectory = Path.GetTempPath()
+        };
+        SilentProcessJob.ConfigureHidden(startInfo);
+        // Prevent agy from spawning detached background auto-updater child processes,
+        // which flash visible Windows Terminal / console windows on the desktop every 15 minutes.
+        startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+        foreach (var argument in UsageArguments) startInfo.ArgumentList.Add(argument);
+        startInfo.ArgumentList.Add("--log-file");
+        startInfo.ArgumentList.Add(logFilePath);
+        return startInfo;
+    }
+
     internal static async Task<ProviderReading> ReadFromProcessAsync(ProcessStartInfo startInfo, TimeSpan? timeout = null)
     {
-        startInfo.CreateNoWindow = true;
-        startInfo.UseShellExecute = false;
+        SilentProcessJob.ConfigureHidden(startInfo);
+        startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
         startInfo.RedirectStandardInput = true;
         startInfo.RedirectStandardOutput = true;
         startInfo.RedirectStandardError = true;
         startInfo.StandardOutputEncoding = Encoding.UTF8;
         using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(45));
         using var process = Process.Start(startInfo) ?? throw new IOException("agy no arrancó.");
+        using var job = SilentProcessJob.Attach(process);
         process.StandardInput.Close();
         try
         {

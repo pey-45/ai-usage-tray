@@ -2,6 +2,26 @@ using System.Diagnostics;
 using System.Text.Json;
 using UsageTray;
 
+if (args.FirstOrDefault() == "--fake-spawn-child")
+{
+    await Console.In.ReadLineAsync();
+    try
+    {
+        using var child = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false
+        });
+        child?.WaitForExit(5000);
+        Console.WriteLine("SPAWNED");
+    }
+    catch (System.ComponentModel.Win32Exception)
+    {
+        Console.WriteLine("BLOCKED");
+    }
+    return;
+}
+
 if (args.FirstOrDefault() == "--fake")
 {
     var mode = args[1];

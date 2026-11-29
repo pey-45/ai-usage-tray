@@ -10,6 +10,7 @@
     <ProjectReference Include="..\UsageTray.csproj" Aliases="WidgetApp" />
     <Compile Include="..\AntigravityUsageSource.cs" Link="AntigravityUsageSource.cs" />
     <Compile Include="..\CodexUsageSource.cs" Link="CodexUsageSource.cs" />
+    <Compile Include="..\SilentProcessJob.cs" Link="SilentProcessJob.cs" />
     <Compile Include="..\UsageSources.cs" Link="UsageSources.cs" />
     <Compile Include="..\Providers.cs" Link="Providers.cs" />
     <Compile Include="..\ConfigurationForm.cs" Link="ConfigurationForm.cs" />

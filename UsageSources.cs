@@ -79,15 +79,26 @@ internal static class UsageSources
         return (token, oauth.GetProperty("expiresAt").GetInt64());
     }
 
-    private static async Task RefreshClaudeCredentialsAsync()
+    internal static ProcessStartInfo CreateClaudeRefreshStartInfo(string fileName = "claude.exe")
     {
-        var startInfo = new ProcessStartInfo("claude.exe", "auth status")
+        var startInfo = new ProcessStartInfo(fileName)
         {
-            CreateNoWindow = true,
-            UseShellExecute = false,
+            WorkingDirectory = Path.GetTempPath(),
+            RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
+        SilentProcessJob.ConfigureHidden(startInfo);
+        startInfo.ArgumentList.Add("auth");
+        startInfo.ArgumentList.Add("status");
+        startInfo.Environment["DISABLE_AUTOUPDATER"] = "1";
+        startInfo.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
+        return startInfo;
+    }
+
+    private static async Task RefreshClaudeCredentialsAsync()
+    {
+        var startInfo = CreateClaudeRefreshStartInfo();
 
         Process process;
         try
@@ -101,8 +112,10 @@ internal static class UsageSources
         }
 
         using (process)
+        using (var job = SilentProcessJob.Attach(process))
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
         {
+            process.StandardInput.Close();
             try
             {
                 await Task.WhenAll(
