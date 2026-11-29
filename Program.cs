@@ -28,7 +28,7 @@ internal sealed class TrayApp : ApplicationContext
     private const string RunValue = "UsageTray";
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private UsageWidget _widget;
-    private readonly ContextMenuStrip _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
+    private readonly TrayContextMenu _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 1_000 };
     private readonly System.Windows.Forms.Timer _widgetTimer = new() { Interval = 500 };
     private readonly System.Windows.Forms.Timer _clickTimer = new() { Interval = SystemInformation.DoubleClickTime };
@@ -269,6 +269,22 @@ internal sealed class TrayApp : ApplicationContext
             _menu.Dispose();
         }
         base.Dispose(disposing);
+    }
+
+    private sealed class TrayContextMenu : ContextMenuStrip
+    {
+        private const int ToolWindow = 0x80;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var parameters = base.CreateParams;
+                // Keep the popup menu out of the taskbar and Alt+Tab even when owned by a tool window on Shell_TrayWnd.
+                parameters.ExStyle |= ToolWindow;
+                return parameters;
+            }
+        }
     }
 
     private sealed class UsageWidget : Form

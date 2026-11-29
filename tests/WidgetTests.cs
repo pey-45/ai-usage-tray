@@ -9,6 +9,9 @@ internal static class WidgetTests
     private const uint SwpNoMove = 0x0002;
     private const uint SwpNoActivate = 0x0010;
     private const uint GwHwndPrev = 3;
+    private const int GwlExStyle = -20;
+    private const long WsExToolWindow = 0x80;
+    private const long WsExAppWindow = 0x40000;
     private static readonly nint HwndTopmost = -1;
 
     [DllImport("user32.dll")]
@@ -17,6 +20,15 @@ internal static class WidgetTests
 
     [DllImport("user32.dll")]
     private static extern nint GetWindow(nint window, uint command);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetWindowLongPtrW(nint window, int index);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+    private static extern nint GetWindowLongW(nint window, int index);
+
+    private static long GetExStyle(nint window) =>
+        (nint.Size == 8 ? GetWindowLongPtrW(window, GwlExStyle) : GetWindowLongW(window, GwlExStyle)).ToInt64();
 
     private static bool IsWindowAbove(nint window, nint target)
     {
@@ -91,6 +103,16 @@ internal static class WidgetTests
         SetWindowPos(fakeTaskbar.Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize);
         Check(IsWindowAbove(fakeWidget.Handle, fakeTaskbar.Handle), "Owned widget must remain above the taskbar when taskbar is raised");
 
-        Console.WriteLine("OK: widget visibility, shell flyout exclusions and Win32 owner Z-order.");
+        // Context menu shown from the owned widget must carry WS_EX_TOOLWINDOW so Windows never adds a taskbar button for it.
+        var menuType = Assembly.Load("UsageTray").GetType("UsageTray.TrayApp+TrayContextMenu", throwOnError: true)!;
+        using var menu = (ContextMenuStrip)Activator.CreateInstance(menuType, nonPublic: true)!;
+        menu.Items.Add("Test");
+        menu.Show(fakeWidget, new System.Drawing.Point(0, 0));
+        long menuExStyle = GetExStyle(menu.Handle);
+        menu.Close();
+        Check((menuExStyle & WsExToolWindow) != 0, "Context menu must have WS_EX_TOOLWINDOW to avoid appearing in the taskbar");
+        Check((menuExStyle & WsExAppWindow) == 0, "Context menu must not have WS_EX_APPWINDOW");
+
+        Console.WriteLine("OK: widget visibility, shell flyout exclusions, Win32 owner Z-order and context menu taskbar exclusion.");
     }
 }

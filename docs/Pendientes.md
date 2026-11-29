@@ -3,8 +3,8 @@
 ## Estabilidad del widget y del panel
 
 - [x] **Estabilizar el widget en la barra de tareas.** El widget se asocia como ventana propiedad de `Shell_TrayWnd` mediante `GWLP_HWNDPARENT` (recreándose si `explorer.exe` se reinicia), se excluyen los paneles emergentes del shell de Windows 11 24H2+ (`ControlCenterWindow` / `ShellHost`, etc.) de la detección de pantalla completa y la ocultación exige 500 ms continuos. Compilación y pruebas correctas, validado en uso real.
-- [ ] **Evitar que el panel de uso parpadee.** Al abrirlo con un clic, a veces aparece y desaparece aproximadamente cada segundo. Debe permanecer visible y actualizar sus datos sin cerrarse ni volver a abrirse.
-- [ ] **Eliminar el aviso emergente al pasar el cursor por el widget.** El aviso ocupa demasiado espacio e interfiere con el uso de la barra de tareas. El detalle se consulta al abrir el panel.
+- [x] **Evitar que el panel de uso parpadee.** Al abrirlo con un clic, a veces aparece y desaparece aproximadamente cada segundo. Debe permanecer visible y actualizar sus datos sin cerrarse ni volver a abrirse.
+- [x] **Eliminar el aviso emergente al pasar el cursor por el widget.** El aviso ocupa demasiado espacio e interfiere con el uso de la barra de tareas. El detalle se consulta al abrir el panel.
 
 ## Proveedores
 
