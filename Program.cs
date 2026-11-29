@@ -297,6 +297,9 @@ internal sealed class TrayApp : ApplicationContext
         private const uint SwpNoActivate = 0x0010;
         private const uint SwpNoOwnerZOrder = 0x0200;
         private const int GwlpHwndParent = -8;
+        private const int GwlExStyle = -20;
+        private const long WsExTransparent = 0x20;
+        private const uint GwHwndPrev = 3;
         private const uint GwOwner = 4;
         private const uint EventSystemForeground = 0x0003;
         private const uint EventObjectReorder = 0x8004;
@@ -377,8 +380,8 @@ internal sealed class TrayApp : ApplicationContext
             bool hasTaskbar = tray != 0 && GetWindowRect(tray, out taskbar);
             bool taskbarHidden = hasTaskbar && taskbar.Top >= screen.Bounds.Bottom - 2;
             nint foreground = GetForegroundWindow();
-            bool hide = ShouldHide(taskbarHidden, IsFullscreen(foreground, screen.Bounds) ? foreground : 0,
-                Environment.TickCount64);
+            var (fullscreenWindow, immediateHide) = FindFullscreenWindow(tray, foreground, screen.Bounds, taskbarHidden);
+            bool hide = ShouldHide(taskbarHidden, fullscreenWindow, Environment.TickCount64) || immediateHide;
             if (hide)
             {
                 _hover = false;
@@ -414,7 +417,7 @@ internal sealed class TrayApp : ApplicationContext
             int width = blockWidth * ((providers.Length + 1) / 2);
             int height = Math.Max(1, (hasTaskbar ? taskbar.Bottom - taskbar.Top : ScalePixel(48)) - ScalePixel(6));
             nint notify = hasTaskbar ? FindWindowEx(tray, 0, "TrayNotifyWnd", null) : 0;
-            var location = notify != 0 && GetWindowRect(notify, out var notification)
+            var location = notify != 0 && GetWindowRect(notify, out var notification) && notification.Right > notification.Left
                 ? new Point(notification.Left - width - ScalePixel(4), taskbar.Top + (taskbar.Bottom - taskbar.Top - height) / 2)
                 : new Point(screen.Bounds.Right - width, screen.WorkingArea.Bottom - height);
             var bounds = new Rectangle(location, new Size(width, height));
@@ -435,12 +438,38 @@ internal sealed class TrayApp : ApplicationContext
                 // The widget can own the settings dialog, so preserve the popup z-order while it is open.
                 if (_tray._configuring)
                     return;
-                // Owning the top-level widget by Shell_TrayWnd keeps it above the taskbar even when
-                // the taskbar or shell flyouts (such as Quick Settings) are active.
-                if (tray != 0 && GetWindow(handle, GwOwner) != tray)
-                    SetOwnerWindow(handle, tray);
-                SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
+                EnsureAboveTaskbar(handle, tray);
             }
+        }
+
+        private static bool IsWindowAbove(nint window, nint target)
+        {
+            for (nint current = GetWindow(target, GwHwndPrev); current != 0; current = GetWindow(current, GwHwndPrev))
+                if (current == window)
+                    return true;
+            return false;
+        }
+
+        private static void EnsureAboveTaskbar(nint window, nint tray)
+        {
+            if (tray == 0)
+            {
+                SetWindowPos(window, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
+                return;
+            }
+            // Owning the top-level widget by Shell_TrayWnd keeps it above the taskbar even when
+            // the taskbar or shell flyouts (such as Quick Settings) are active.
+            if (GetWindow(window, GwOwner) != tray)
+                SetOwnerWindow(window, tray);
+            // If the widget is already above the taskbar, leave its Z-order alone so it never
+            // jumps on top of topmost overlays (such as Snipping Tool or screenshot capture overlays).
+            if (IsWindowAbove(window, tray))
+                return;
+            nint aboveTray = GetWindow(tray, GwHwndPrev);
+            if (aboveTray != 0 && aboveTray != window)
+                SetWindowPos(window, aboveTray, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
+            if (!IsWindowAbove(window, tray))
+                SetWindowPos(window, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
         }
 
         private bool ShouldHide(bool taskbarHidden, nint fullscreenWindow, long now)
@@ -650,38 +679,75 @@ internal sealed class TrayApp : ApplicationContext
             return logos;
         }
 
-        private static bool IsFullscreen(nint foreground, Rectangle screen)
+        private static (nint Window, bool Immediate) FindFullscreenWindow(nint tray, nint foreground, Rectangle screen, bool taskbarHidden)
         {
-            if (foreground == 0 || !IsWindowVisible(foreground) || IsZoomed(foreground)
-                || !GetWindowRect(foreground, out var bounds)
-                || bounds.Left != screen.Left || bounds.Top != screen.Top
-                || bounds.Right != screen.Right || bounds.Bottom != screen.Bottom)
+            if (TryGetFullscreenWindow(foreground, screen, taskbarHidden, out bool immediate))
+                return (foreground, immediate);
+
+            if (tray == 0)
+                return (0, false);
+
+            // Some fullscreen overlays (such as Windows 11 Snipping Tool) put focus on a small
+            // floating toolbar while the fullscreen capture canvas sits above Shell_TrayWnd.
+            for (nint current = GetWindow(tray, GwHwndPrev); current != 0; current = GetWindow(current, GwHwndPrev))
+                if (TryGetFullscreenWindow(current, screen, taskbarHidden, out immediate))
+                    return (current, immediate);
+
+            return (0, false);
+        }
+
+        private static bool TryGetFullscreenWindow(nint window, Rectangle screen, bool taskbarHidden, out bool immediate)
+        {
+            immediate = false;
+            if (window == 0 || !IsWindowVisible(window) || (taskbarHidden && IsZoomed(window))
+                || (GetExStyle(window) & WsExTransparent) != 0
+                || !GetWindowRect(window, out var bounds)
+                || !CoversScreen(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom, screen))
                 return false;
 
-            GetWindowThreadProcessId(foreground, out uint pid);
+            GetWindowThreadProcessId(window, out uint pid);
             if (pid == Environment.ProcessId
-                || (DwmGetWindowAttribute(foreground, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
+                || (DwmGetWindowAttribute(window, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
                 return false;
 
             var name = new StringBuilder(256);
-            GetClassName(foreground, name, name.Capacity);
+            GetClassName(window, name, name.Capacity);
             string className = name.ToString();
-            if (!IsFullscreenCandidate(className, null))
+            if (IsShellOnlyClass(className))
                 return false;
 
-            return IsFullscreenCandidate(className, GetProcessName(pid));
+            string? processName = GetProcessName(pid);
+            if (!IsFullscreenCandidate(className, processName))
+                return false;
+
+            immediate = IsCaptureOverlay(processName);
+            return true;
         }
+
+        private static bool IsCaptureOverlay(string? processName) =>
+            processName is not null && (
+                processName.Equals("SnippingTool", StringComparison.OrdinalIgnoreCase)
+                || processName.Equals("ScreenClippingHost", StringComparison.OrdinalIgnoreCase));
+
+        private static long GetExStyle(nint window) =>
+            (nint.Size == 8 ? GetWindowLongPtrW(window, GwlExStyle) : GetWindowLongW(window, GwlExStyle)).ToInt64();
+
+        private static bool CoversScreen(int left, int top, int right, int bottom, Rectangle screen) =>
+            left <= screen.Left && top <= screen.Top && right >= screen.Right && bottom >= screen.Bottom;
+
+        private static bool IsShellOnlyClass(string className) =>
+            className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
+                or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland"
+                or "XamlExplorerHostIslandWindow" or "ControlCenterWindow" or "Shell_InputSwitchTopLevelWindow"
+                or "Shell_Dialog" or "MultitaskingViewFrame" or "TaskListThumbnailWnd" or "TaskListOverlayWnd";
 
         private static bool IsFullscreenCandidate(string className, string? processName)
         {
-            if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"
-                or "NotifyIconOverflowWindow" or "TopLevelWindowForOverflowXamlIsland" or "Windows.UI.Core.CoreWindow"
-                or "XamlExplorerHostIslandWindow" or "ControlCenterWindow" or "Shell_InputSwitchTopLevelWindow"
-                or "Shell_Dialog" or "MultitaskingViewFrame" or "TaskListThumbnailWnd" or "TaskListOverlayWnd")
+            if (IsShellOnlyClass(className))
                 return false;
 
             if (string.IsNullOrEmpty(processName))
-                return true;
+                return className != "Windows.UI.Core.CoreWindow";
 
             return !processName.Equals("explorer", StringComparison.OrdinalIgnoreCase)
                 && !processName.Equals("ShellHost", StringComparison.OrdinalIgnoreCase)
@@ -807,6 +873,12 @@ internal sealed class TrayApp : ApplicationContext
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
         private static extern nint SetWindowLongW(nint window, int index, nint newValue);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        private static extern nint GetWindowLongPtrW(nint window, int index);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+        private static extern nint GetWindowLongW(nint window, int index);
     }
 
 }
