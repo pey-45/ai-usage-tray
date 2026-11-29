@@ -292,7 +292,6 @@ internal sealed class TrayApp : ApplicationContext
         private static readonly nint HwndTopmost = -1;
 
         private readonly TrayApp _tray;
-        private readonly ToolTip _tip = new();
         private readonly Dictionary<string, Image> _logos = LoadLogos();
         private readonly WinEventProc _winEvent;
         private readonly nint _foregroundHook;
@@ -316,7 +315,6 @@ internal sealed class TrayApp : ApplicationContext
             ShowInTaskbar = false;
             TopMost = true;
             SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
-            _tip.ShowAlways = true;
             UpdateReading();
             _winEvent = OnWinEvent;
             _foregroundHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, _winEvent,
@@ -342,8 +340,6 @@ internal sealed class TrayApp : ApplicationContext
         public void UpdateReading()
         {
             _layoutDpi = 0;
-            _tip.SetToolTip(this, string.Join("\n", _tray.VisibleProviders.Select(p =>
-                $"{p.DisplayName} · " + (p.Reading.Error ?? string.Join(" · ", p.Reading.Metrics.Select(m => $"{m.Label}: {m.Text}"))))));
             Render();
         }
 
@@ -608,7 +604,6 @@ internal sealed class TrayApp : ApplicationContext
                     UnhookWinEvent(_foregroundHook);
                 if (_reorderHook != 0)
                     UnhookWinEvent(_reorderHook);
-                _tip.Dispose();
                 _numberFont?.Dispose();
                 foreach (var logo in _logos.Values) logo.Dispose();
             }
