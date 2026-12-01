@@ -201,11 +201,11 @@ internal sealed class ConfigurationForm : Form
         var definition = Providers.All.Single(p => p.Id == _editing.Id);
         _help.Text = definition.Help;
         _loading = true;
-        try { _key.Text = definition.NeedsKey ? _editing.ReadKey() : ""; }
+        try { _key.Text = definition.NeedsKey || definition.AcceptsKey ? _editing.ReadKey() : ""; }
         catch (Exception error) when (error is CryptographicException or FormatException)
         { _key.Text = ""; _help.Text += " La clave guardada no se puede leer; introdúcela otra vez."; }
         finally { _loading = false; }
-        _key.Enabled = definition.NeedsKey;
+        _key.Enabled = definition.NeedsKey || definition.AcceptsKey;
         _test.Enabled = !_testing;
         _status.Text = "";
     }

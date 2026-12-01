@@ -30,9 +30,13 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
   ubicaciones habituales de instalación o del paquete de Codex Desktop. Las ventanas se identifican
   por su duración (5 horas y 7 días), incluso si el servidor devuelve solo una de ellas.
   El panel indica cuándo se consultó cada proveedor, no la última vez que lo usaste.
-- **OpenCode Go:** `GET https://opencode.ai/inference/go/v1/usage` con una API key de Go.
+- **OpenCode Go:** `GET /api/experimental/usage/limits` de la API local de OpenCode, ejecutada a
+  través de WSL (`wsl.exe -d Ubuntu -- .../opencode api GET ...`). No necesita API key: OpenCode
+  resuelve y refresca el token OAuth por su cuenta y el tray no lee ni guarda credenciales.
+  Si prefieres usar una API key de Go, puedes pegarla en la configuración y se usará el endpoint
+  oficial (`https://opencode.ai/inference/go/v1/usage`); sin clave se consulta la sesión local.
   Muestra las ventanas de 5 horas, semanal y mensual tanto en el widget como en el panel.
-  Requiere una suscripción Go; instalar el cliente OpenCode no implica tener este plan.
+  Requiere WSL en marcha con OpenCode instalado y sesión iniciada.
   [Documentación del endpoint](https://opencode.ai/docs/console/go/#usage).
 - **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
   No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
@@ -41,25 +45,22 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
 ## Elegir y conectar proveedores
 
 Abre **Configuración… → Proveedores**. Marca los servicios que quieras mostrar y usa **Subir / Bajar**
-para cambiar el orden. Selecciona OpenCode Go, introduce la API key y pulsa
-**Comprobar conexión**. **Guardar** aplica los cambios; **Cancelar** los descarta.
-Vaciar la API key y guardar elimina la credencial de ese proveedor.
+para cambiar el orden. Selecciona un proveedor y pulsa **Comprobar conexión**.
+**Guardar** aplica los cambios; **Cancelar** los descarta. OpenCode Go admite una API key opcional;
+el resto de proveedores usan su sesión local.
 
 En **Apariencia** puedes elegir un tema claro, oscuro o el predeterminado de Windows para el widget
 y el panel de uso. En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
 
-El widget distribuye los servicios en columnas de hasta dos filas. El panel de detalle tiene
+El widget coloca los servicios en una sola fila, cada uno con su logo y sus métricas. El panel de detalle tiene
 desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedores, queda un icono
 en la bandeja; su menú y el doble clic permiten volver a abrir la configuración.
 
-Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json` y las API keys se cifran
-con DPAPI para el usuario actual de Windows. No se guardan en texto plano ni se envían a un servidor
-intermedio: cada clave solo se envía a su proveedor. Si copias la configuración a otro usuario o equipo,
-deberás introducirlas otra vez. La desinstalación conserva las preferencias.
+Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json`. La aplicación no guarda
+ninguna credencial: usa las sesiones que ya tienen iniciadas Claude Code, Codex, Antigravity y OpenCode.
 
-Solo se consultan los proveedores activados. Claude se consulta cada 5 minutos y los demás cada minuto.
-Los errores aumentan la espera hasta 15 minutos y las respuestas `Retry-After` se respetan también al
-actualizar manualmente. Si falla una consulta, se conserva el último dato válido en gris y el panel
+Solo se consultan los proveedores activados. Claude y OpenCode Go se consultan cada 5 minutos y los
+demás cada minuto. Los errores aumentan la espera hasta 15 minutos. Si falla una consulta, se conserva el último dato válido en gris y el panel
 muestra el error y la hora de ese dato.
 
 ## Modo demo
@@ -104,7 +105,7 @@ existente con `-IsccPath 'C:\ruta\ISCC.exe'`.
 ## Requisitos y compilación manual
 
 Windows 10/11, .NET 10 (SDK para compilar, runtime de escritorio para ejecutar la compilación manual).
-Solo necesitas las sesiones o API keys de los proveedores que actives.
+Solo necesitas las sesiones locales de los proveedores que actives.
 
 ```powershell
 dotnet build -c Release

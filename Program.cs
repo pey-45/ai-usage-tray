@@ -319,6 +319,7 @@ internal sealed class TrayApp : ApplicationContext
         private Font? _tagFont;
         private Rectangle _layerBounds;
         private int _layoutDpi;
+        private int _layoutHeight;
         private int[][] _blockColumnWidths = [];
         private int[][] _blockTagWidths = [];
         private bool _dark;
@@ -361,6 +362,7 @@ internal sealed class TrayApp : ApplicationContext
         public void UpdateReading()
         {
             _layoutDpi = 0;
+            _layoutHeight = 0;
             if (IsHandleCreated) UpdatePosition();
             else Render();
         }
@@ -402,29 +404,33 @@ internal sealed class TrayApp : ApplicationContext
             bool taskbarIsDark = IsDarkTaskbarTheme();
             bool dark = _tray._darkMode ?? taskbarIsDark;
             bool needsBackground = dark != taskbarIsDark;
-            bool dpiChanged = _layoutDpi != DeviceDpi;
-            if (dpiChanged)
+            int taskbarHeight = hasTaskbar ? taskbar.Bottom - taskbar.Top : ScalePixel(48);
+            int height = Math.Max(1, taskbarHeight - ScalePixel(3));
+            bool layoutChanged = _layoutDpi != DeviceDpi || _layoutHeight != height;
+            if (layoutChanged)
             {
                 _layoutDpi = DeviceDpi;
+                _layoutHeight = height;
                 _numberFont?.Dispose();
                 _tagFont?.Dispose();
-                _numberFont = new Font("Segoe UI", 15f * DeviceDpi / 96f, FontStyle.Bold, GraphicsUnit.Pixel);
-                _tagFont = new Font("Segoe UI", 10f * DeviceDpi / 96f, FontStyle.Regular, GraphicsUnit.Pixel);
+                // Una sola fila: el texto se ajusta a la altura real de la barra. En Windows 10
+                // (40 px o 30 px con iconos pequeños) una fuente fija de 15 px se recortaba.
+                float numberPixels = Math.Clamp(height * 0.70f, 9f * DeviceDpi / 96f, 15f * DeviceDpi / 96f);
+                float tagPixels = Math.Clamp(height * 0.55f, 7f * DeviceDpi / 96f, 10.5f * DeviceDpi / 96f);
+                _numberFont = new Font("Segoe UI", numberPixels, FontStyle.Bold, GraphicsUnit.Pixel);
+                _tagFont = new Font("Segoe UI", tagPixels, FontStyle.Regular, GraphicsUnit.Pixel);
                 using var measurement = new Bitmap(1, 1);
                 using var graphics = Graphics.FromImage(measurement);
                 using var format = StringFormat.GenericTypographic;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 float minColumnWidth = graphics.MeasureString("99%", _numberFont, PointF.Empty, format).Width;
-                int blockCount = (providers.Length + 1) / 2;
+                int blockCount = providers.Length;
                 _blockColumnWidths = new int[blockCount][];
                 _blockTagWidths = new int[blockCount][];
                 for (int b = 0; b < blockCount; b++)
                 {
-                    int first = b * 2;
-                    int rowsInBlock = Math.Min(2, providers.Length - first);
-                    int colCount = 0;
-                    for (int r = 0; r < rowsInBlock; r++)
-                        colCount = Math.Max(colCount, WidgetMetricCount(providers[first + r]));
+                    var provider = providers[b];
+                    int colCount = WidgetMetricCount(provider);
                     var cols = new int[colCount];
                     var tags = new int[colCount];
                     for (int i = 0; i < colCount; i++)
@@ -433,20 +439,15 @@ internal sealed class TrayApp : ApplicationContext
                         string defaultTag = i switch { 0 => "S", 1 => "W", 2 => "M", _ => "" };
                         float maxTagWidth = defaultTag.Length > 0
                             ? graphics.MeasureString(defaultTag, _tagFont, PointF.Empty, format).Width : 0;
-                        for (int r = 0; r < rowsInBlock; r++)
-                        {
-                            var p = providers[first + r];
-                            if (i >= WidgetMetricCount(p)) continue;
-                            var metric = p.Reading.Metrics.Where(m => m.ShowInWidget).ElementAtOrDefault(i);
-                            string text = p.Reading.Error is not null && p.UpdatedAt is null
-                                ? (i == 0 ? "!" : "")
-                                : metric?.Text ?? "--";
-                            if (text.Length > 0)
-                                maxWidth = Math.Max(maxWidth, graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width);
-                            string tag = MetricTag(metric?.Label);
-                            if (tag.Length > 0)
-                                maxTagWidth = Math.Max(maxTagWidth, graphics.MeasureString(tag, _tagFont, PointF.Empty, format).Width);
-                        }
+                        var metric = provider.Reading.Metrics.Where(m => m.ShowInWidget).ElementAtOrDefault(i);
+                        string text = provider.Reading.Error is not null && provider.UpdatedAt is null
+                            ? (i == 0 ? "!" : "")
+                            : metric?.Text ?? "--";
+                        if (text.Length > 0)
+                            maxWidth = Math.Max(maxWidth, graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width);
+                        string tag = MetricTag(metric?.Label);
+                        if (tag.Length > 0)
+                            maxTagWidth = Math.Max(maxTagWidth, graphics.MeasureString(tag, _tagFont, PointF.Empty, format).Width);
                         cols[i] = (int)Math.Ceiling(maxWidth);
                         tags[i] = (int)Math.Ceiling(maxTagWidth);
                     }
@@ -456,13 +457,12 @@ internal sealed class TrayApp : ApplicationContext
             }
 
             int width = ComputeWidgetWidth();
-            int height = Math.Max(1, (hasTaskbar ? taskbar.Bottom - taskbar.Top : ScalePixel(48)) - ScalePixel(6));
             nint notify = hasTaskbar ? FindWindowEx(tray, 0, "TrayNotifyWnd", null) : 0;
             var location = notify != 0 && GetWindowRect(notify, out var notification) && notification.Right > notification.Left
-                ? new Point(notification.Left - width - ScalePixel(4), taskbar.Top + (taskbar.Bottom - taskbar.Top - height) / 2)
+                ? new Point(notification.Left - width - ScalePixel(4), taskbar.Top + (taskbarHeight - height) / 2)
                 : new Point(screen.Bounds.Right - width, screen.WorkingArea.Bottom - height);
             var bounds = new Rectangle(location, new Size(width, height));
-            if (bounds != _layerBounds || bounds != Bounds || dpiChanged || dark != _dark || needsBackground != _needsBackground || !Visible)
+            if (bounds != _layerBounds || bounds != Bounds || layoutChanged || dark != _dark || needsBackground != _needsBackground || !Visible)
             {
                 _dark = dark;
                 _needsBackground = needsBackground;
@@ -631,28 +631,19 @@ internal sealed class TrayApp : ApplicationContext
                     }
 
                     var providers = _tray.VisibleProviders;
-                    int rows = Math.Min(2, providers.Length);
-                    int blocks = Math.Min((providers.Length + 1) / 2, _blockColumnWidths.Length);
+                    int blocks = Math.Min(providers.Length, _blockColumnWidths.Length);
                     int blockLeft = ScalePixel(8);
                     int blockGap = ScalePixel(18);
                     for (int b = 0; b < blocks; b++)
                     {
-                        var cols = _blockColumnWidths[b];
-                        var tags = _blockTagWidths[b];
-                        for (int r = 0; r < 2; r++)
-                        {
-                            int index = b * 2 + r;
-                            if (index >= providers.Length)
-                                break;
-                            DrawRow(providers[index], cols, tags, blockLeft, r * size.Height / rows, size.Height / rows);
-                        }
+                        DrawRow(providers[b], _blockColumnWidths[b], _blockTagWidths[b], blockLeft, 0, size.Height);
                         blockLeft += ComputeBlockWidth(b) + blockGap;
                     }
 
                     void DrawRow(ProviderState provider, int[] cols, int[] tags, int left, int top, int height)
                     {
                         _logos.TryGetValue($"{provider.Definition.IconPrefix}-{(_dark ? "dark" : "light")}", out var logo);
-                        int logoSize = ScalePixel(16);
+                        int logoSize = Math.Max(ScalePixel(8), Math.Min(ScalePixel(16), height - ScalePixel(4)));
                         int innerGap = ScalePixel(6);
                         if (logo is not null)
                         {

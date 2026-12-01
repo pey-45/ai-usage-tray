@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -7,7 +9,7 @@ using System.Text.Json;
 namespace UsageTray;
 
 internal sealed record ProviderDefinition(string Id, string Name, string Initials, bool NeedsKey,
-    string Help, string? IconPrefix = null);
+    string Help, string? IconPrefix = null, bool AcceptsKey = false);
 
 internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null,
     bool ShowInWidget = true);
@@ -22,7 +24,7 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
     public DateTimeOffset? UpdatedAt { get; set; }
     public DateTimeOffset DueAt { get; set; }
     public ProviderQueries Queries { get; } = queries ?? new ProviderQueries();
-    private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id == "claude" ? 5 : 1);
+    private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id is "claude" or "opencode" ? 5 : 1);
     private TimeSpan? _interval;
     public string DisplayName => Reading.IsDemo ? $"{Definition.Name} (demo)" : Definition.Name;
     public string Status => Reading.Error ?? (Reading.IsDemo ? "Datos de demo" : UpdatedAt is null ? "Sin consultar" : "Conectado");
@@ -121,8 +123,16 @@ internal static class Providers
         new("claude", "Claude", "Cl", false, "Usa la sesión de Claude Code. Inicia sesión con claude auth login.", "claude"),
         new("codex", "Codex", "Cx", false, "Usa la sesión de ChatGPT de Codex Desktop o CLI.", "codex"),
         new("gemini", "Gemini", "Gm", false, "Usa la sesión de Antigravity CLI (agy). Inicia sesión una vez abriendo agy; después se consulta solo, sin gastar cuota.", "gemini"),
-        new("opencode", "OpenCode Go", "Go", true, "Introduce tu API key de OpenCode Go. Muestra sesión, semanal y mensual.", "opencode")
+        new("opencode", "OpenCode Go", "Go", false, "Opcional: usa tu API key de OpenCode Go si la tienes. Sin clave consulta la sesión local de OpenCode en WSL. Muestra sesión, semanal y mensual.", "opencode", AcceptsKey: true)
     ];
+
+    // OpenCode Go no deja una credencial legible en Windows y el plan Go no siempre ofrece una API
+    // key en la consola. Si no hay clave se piden los límites a la API local de OpenCode en WSL,
+    // que ya refresca el token por su cuenta; si la hay, se usa el endpoint oficial.
+    private const string OpenCodeDistribution = "Ubuntu";
+    private const string OpenCodeUsageRoute = "/api/experimental/usage/limits";
+    private const string OpenCodeUsageEndpoint = "https://opencode.ai/inference/go/v1/usage";
+    private static readonly TimeSpan OpenCodeTimeout = TimeSpan.FromSeconds(30);
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(15) };
 
     public static async Task<ProviderReading> ReadAsync(ProviderDefinition definition, ProviderPreference preference,
@@ -135,12 +145,27 @@ internal static class Providers
             if (definition.Id == "gemini") return await AntigravityUsageSource.ReadAsync();
             if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
                 && DemoReading(definition.Id, DateTimeOffset.UtcNow) is { } demo) return demo;
-            var key = preference.ReadKey();
-            if (string.IsNullOrEmpty(key)) return new([], "Falta la API key, abre Configuración → Proveedores");
-            using var request = new HttpRequestMessage(HttpMethod.Get, definition.Id switch {
-                "opencode" => "https://opencode.ai/inference/go/v1/usage",
-                _ => throw new ArgumentException("Proveedor desconocido.")
-            });
+            if (definition.Id == "opencode")
+            {
+                var key = preference.ReadKey();
+                return string.IsNullOrEmpty(key)
+                    ? await ReadOpenCodeLocalAsync()
+                    : await ReadOpenCodeHttpAsync(key, client, cancellation);
+            }
+            throw new ArgumentException("Proveedor desconocido.");
+        }
+        catch (CryptographicException) { return new([], "Vuelve a introducir la API key en este usuario de Windows"); }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
+                                      or FormatException or ArgumentException or OverflowException)
+        { return new([], "Respuesta del proveedor inesperada"); }
+    }
+
+    private static async Task<ProviderReading> ReadOpenCodeHttpAsync(string key, HttpClient? client,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, OpenCodeUsageEndpoint);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
             using var response = await (client ?? Client).SendAsync(request, cancellation);
             if (response.StatusCode == HttpStatusCode.TooManyRequests)
@@ -154,17 +179,70 @@ internal static class Providers
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellation);
-            return definition.Id switch {
-                "opencode" => ParseOpenCode(document.RootElement),
-                _ => throw new ArgumentException("Proveedor desconocido.")
-            };
+            return ParseOpenCode(document.RootElement);
         }
-        catch (CryptographicException) { return new([], "Vuelve a introducir la API key en este usuario de Windows"); }
         catch (OperationCanceledException) { return new([], "La consulta agotó el tiempo"); }
         catch (HttpRequestException error) { return new([], error.StatusCode is { } code ? $"Error HTTP {(int)code}" : "Error de conexión"); }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
                                       or FormatException or ArgumentException or OverflowException)
         { return new([], "Respuesta del proveedor inesperada"); }
+    }
+
+    public static async Task<ProviderReading> ReadOpenCodeLocalAsync()
+    {
+        try
+        {
+            var output = await RunOpenCodeAsync();
+            using var document = JsonDocument.Parse(output);
+            return ParseOpenCode(document.RootElement);
+        }
+        catch (Win32Exception) { return new([], "No se pudo ejecutar WSL"); }
+        catch (FileNotFoundException) { return new([], "No se pudo ejecutar WSL"); }
+        catch (TimeoutException) { return new([], "OpenCode tardó demasiado"); }
+        catch (OperationCanceledException) { return new([], "OpenCode tardó demasiado"); }
+        catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
+                                      or KeyNotFoundException or ArgumentException)
+        { return new([], "Sin datos de OpenCode Go"); }
+    }
+
+    // WSL ejecuta el CLI de OpenCode con el usuario y el HOME de la distribución, donde vive la
+    // sesión ya autorizada. Se oculta la consola para que no parpadee en cada consulta.
+    private static async Task<string> RunOpenCodeAsync()
+    {
+        var startInfo = new ProcessStartInfo("wsl.exe")
+        {
+            CreateNoWindow = true,
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        foreach (var argument in new[] { "-d", OpenCodeDistribution, "--", "bash", "-c",
+                     $"exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}" })
+            startInfo.ArgumentList.Add(argument);
+
+        using var process = Process.Start(startInfo) ?? throw new Win32Exception();
+        using var timeout = new CancellationTokenSource(OpenCodeTimeout);
+
+        // Hay que vaciar las dos tuberías a la vez: si una se llena, el proceso se queda bloqueado.
+        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
+        var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+        try
+        {
+            await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token));
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { } // Puede haber terminado al vencer el plazo.
+            catch (Win32Exception) { }
+            throw new TimeoutException();
+        }
+
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException(errors.Result);
+
+        return output.Result;
     }
 
     private static ProviderReading? DemoReading(string id, DateTimeOffset now) => id switch
@@ -187,14 +265,25 @@ internal static class Providers
 
     internal static ProviderReading ParseOpenCode(JsonElement root)
     {
-        var usage = root.GetProperty("usage");
+        // La API local responde data.go.*; el endpoint oficial con API key, usage.*.
+        JsonElement usage;
+        if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
+            || !data.TryGetProperty("go", out usage) || usage.ValueKind != JsonValueKind.Object)
+        {
+            if (!root.TryGetProperty("usage", out usage) || usage.ValueKind != JsonValueKind.Object)
+                throw new KeyNotFoundException("usage");
+        }
+
         var metrics = new List<UsageMetric>();
         foreach (var (id, label) in new[] { ("rolling", "Sesión"), ("weekly", "Semanal"), ("monthly", "Mensual") })
         {
             if (!usage.TryGetProperty(id, out var window) || window.ValueKind == JsonValueKind.Null) continue;
             var percent = window.GetProperty("percent").GetDouble();
-            DateTimeOffset? reset = window.TryGetProperty("resetsAt", out var value) && value.ValueKind != JsonValueKind.Null
-                ? value.GetDateTimeOffset() : null;
+            DateTimeOffset? reset = null;
+            if (window.TryGetProperty("resetsAt", out var value) && value.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                reset = value.ValueKind == JsonValueKind.Number
+                    ? DateTimeOffset.FromUnixTimeMilliseconds(value.GetInt64())
+                    : value.GetDateTimeOffset();
             metrics.Add(Percentage(label, percent, reset));
         }
         return metrics.Count == 0 ? new([], "El proveedor no devolvió límites") : new(metrics);

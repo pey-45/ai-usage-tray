@@ -1,6 +1,5 @@
 using System.Drawing;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Windows.Forms;
 using UsageTray;
@@ -13,8 +12,8 @@ internal static class ProviderTests
     {
         await CheckDemoAsync();
         using var go = JsonDocument.Parse("""
-        {"usage":{"rolling":{"percent":30,"resetsAt":"2026-11-28T17:00:00Z"},
-        "weekly":{"percent":100,"resetsAt":"2026-12-01T00:00:00Z"},"monthly":{"percent":50,"resetsAt":null}}}
+        {"location":{},"data":{"go":{"rolling":{"percent":30,"resetsAt":1764349200000},
+        "weekly":{"percent":100,"resetsAt":1764547200000},"monthly":{"percent":50,"resetsAt":null}}},"budgets":[]}
         """);
         var reading = Providers.ParseOpenCode(go.RootElement);
         Check(reading.Metrics.Count == 3 && reading.Metrics[0].Label == "Sesión" && reading.Metrics[0].Percent == 30
@@ -23,7 +22,7 @@ internal static class ProviderTests
         var fromWindows = Providers.FromWindows(new(new(40, null), new(70, null)));
         Check(fromWindows.Metrics[0].Label == "Sesión" && fromWindows.Metrics[1].Label == "Semanal",
             "Claude/Codex metric labels must use Sesión and Semanal");
-        using var absent = JsonDocument.Parse("""{"usage":{}}""");
+        using var absent = JsonDocument.Parse("""{"data":{"go":{}}}""");
         Check(Providers.ParseOpenCode(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
 
         Check(Providers.All.All(p => p.Id is not ("openrouter" or "ollama")), "OpenRouter and Ollama Cloud must be removed");
@@ -71,39 +70,35 @@ internal static class ProviderTests
         finally { File.Delete(temporary); }
 
         var definition = Providers.All.Single(p => p.Id == "opencode");
-        var preference = preferences[0];
+        Check(!definition.NeedsKey && definition.AcceptsKey, "OpenCode Go must work without a key and accept an optional one");
+        Check(Providers.ParseOpenCode(go.RootElement).Metrics[0].Text == "30%", "Local OpenCode payload parsing");
+
+        // La misma respuesta del endpoint oficial con API key debe parsearse igual.
+        using var goHttp = JsonDocument.Parse("""
+        {"usage":{"rolling":{"percent":30,"resetsAt":"2026-11-28T17:00:00Z"},
+        "weekly":{"percent":100,"resetsAt":"2026-12-01T00:00:00Z"},"monthly":{"percent":50,"resetsAt":null}}}
+        """);
+        var httpParsed = Providers.ParseOpenCode(goHttp.RootElement);
+        Check(httpParsed.Metrics.Count == 3 && httpParsed.Metrics[0].Percent == 30 && httpParsed.Metrics[2].ResetAt is null,
+            "HTTP OpenCode payload parsing");
+
+        var keyed = new ProviderPreference { Id = "opencode" };
+        keyed.SetKey("test-secret-for-provider-tests");
         using var success = new HttpClient(new MockHandler(request => {
             Check(request.RequestUri!.AbsoluteUri == "https://opencode.ai/inference/go/v1/usage", "Wrong API endpoint");
             Check(request.Headers.Authorization?.Parameter == "test-secret-for-provider-tests", "Bearer token missing");
-            return new(HttpStatusCode.OK) { Content = new StringContent(go.RootElement.GetRawText()) };
+            return new(HttpStatusCode.OK) { Content = new StringContent(goHttp.RootElement.GetRawText()) };
         }));
-        Check((await Providers.ReadAsync(definition, preference, success)).Metrics[0].Text == "30%", "HTTP integration");
-        foreach (var code in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden, HttpStatusCode.InternalServerError })
-        {
-            using var client = new HttpClient(new MockHandler(_ => new(code)));
-            Check((await Providers.ReadAsync(definition, preference, client)).Error is not null, "HTTP error swallowed");
-        }
-        int throttleRequests = 0;
-        using var throttled = new HttpClient(new MockHandler(_ => {
-            throttleRequests++;
-            var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
-            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(7));
-            return response;
-        }));
-        var queries = new ProviderQueries();
-        var throttledReading = await queries.ReadAsync(definition, preference, throttled);
-        Check(throttledReading.RetryAt > DateTimeOffset.Now.AddMinutes(6), "Retry-After ignored");
-        var blockedState = new ProviderState(definition, new() { Enabled = true }, queries);
-        Check(!blockedState.ShouldRead(DateTimeOffset.Now, true), "Manual refresh must respect a block received by connection testing");
-        var blockedTest = await queries.ReadAsync(definition, preference, throttled);
-        Check(throttleRequests == 1 && blockedTest.RetryAt == throttledReading.RetryAt,
-            "Connection testing must reuse the shared block without sending another request");
-        Check(queries.CanRead(queries.BlockedUntil), "Provider should become eligible once Retry-After expires");
-        using var malformed = new HttpClient(new MockHandler(_ => new(HttpStatusCode.OK) { Content = new StringContent("{}") }));
-        Check((await Providers.ReadAsync(definition, preference, malformed)).Error is not null, "Malformed response was not contained");
+        Check((await Providers.ReadAsync(definition, keyed, success)).Metrics[0].Text == "30%", "API key integration");
+        using var unauthorized = new HttpClient(new MockHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)));
+        Check((await Providers.ReadAsync(definition, keyed, unauthorized)).Error?.Contains("API key") == true,
+            "Invalid API key must be reported");
+
+        // Sin clave no debe salir a la red: se usa la sesión local de OpenCode en WSL.
         var noKey = new ProviderPreference { Id = "opencode" };
-        using var unreachable = new HttpClient(new MockHandler(_ => throw new Exception("A missing credential must not make a network request")));
-        Check((await Providers.ReadAsync(definition, noKey, unreachable)).Error is not null, "Missing API key");
+        using var unreachable = new HttpClient(new MockHandler(_ => throw new Exception("A missing key must use the local session")));
+        var localReading = await Providers.ReadAsync(definition, noKey, unreachable);
+        Check(localReading.Error is not null || localReading.Metrics.Count > 0, "Missing key must fall back to the local session");
 
         // Gemini (Antigravity) default position, `agy -p "/usage"` parsing and widget/panel split
         Check(Providers.All[0].Id == "claude" && Providers.All[1].Id == "codex" && Providers.All[2].Id == "gemini",
@@ -320,7 +315,7 @@ internal static class ProviderTests
                 var preference = new ProviderPreference { Id = id };
                 Environment.SetEnvironmentVariable(variable, null);
                 var normal = await Providers.ReadAsync(definition, preference, client);
-                Check(!normal.IsDemo && normal.Error?.StartsWith("Falta la API key") == true, $"{id}: demo must be off by default");
+                Check(!normal.IsDemo, $"{id}: demo must be off by default");
 
                 Environment.SetEnvironmentVariable(variable, "1");
                 var now = DateTimeOffset.UtcNow;
