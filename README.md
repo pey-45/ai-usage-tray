@@ -50,9 +50,11 @@ para cambiar el orden. Selecciona un proveedor y pulsa **Comprobar conexión**.
 el resto de proveedores usan su sesión local.
 
 En **Apariencia** puedes elegir un tema claro, oscuro o el predeterminado de Windows para el widget
-y el panel de uso. En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
+y el panel de uso. En **Distribución del widget** puedes elegir **Una fila** (predeterminada) o
+**Dos filas**, como en la versión 1.1.0. En dos filas, los proveedores se colocan de arriba
+abajo en cada columna. En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
 
-El widget coloca los servicios en una sola fila, cada uno con su logo y sus métricas. El panel de detalle tiene
+El widget muestra cada servicio con su logo y sus métricas. El panel de detalle tiene
 desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedores, queda un icono
 en la bandeja; su menú y el doble clic permiten volver a abrir la configuración.
 

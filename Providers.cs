@@ -76,7 +76,10 @@ internal sealed class ProviderPreference
         ProtectedData.Protect(Encoding.UTF8.GetBytes(key.Trim()), null, DataProtectionScope.CurrentUser));
 }
 
-internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool? DarkMode = null);
+internal enum WidgetLayout { SingleRow, TwoRows }
+
+internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool? DarkMode = null,
+    WidgetLayout Layout = WidgetLayout.SingleRow);
 
 internal static class ProviderSettings
 {

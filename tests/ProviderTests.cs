@@ -51,13 +51,17 @@ internal static class ProviderTests
         {
             File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
             var legacySettings = ProviderSettings.Load(temporary);
-            Check(legacySettings.DarkMode is null && legacySettings.Providers[0].Id == "opencode"
+            Check(legacySettings.DarkMode is null && legacySettings.Layout == WidgetLayout.SingleRow
+                && legacySettings.Providers[0].Id == "opencode"
                 && legacySettings.Providers[0].ReadKey() == "test-secret-for-provider-tests", "Legacy settings migration");
-            ProviderSettings.Save(new TrayPreferences(preferences, true), temporary);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new { Providers = preferences, DarkMode = true }));
+            Check(ProviderSettings.Load(temporary).Layout == WidgetLayout.SingleRow, "Existing settings must default to one row");
+            ProviderSettings.Save(new TrayPreferences(preferences, true, WidgetLayout.TwoRows), temporary);
             var disk = File.ReadAllText(temporary);
             Check(!disk.Contains("test-secret-for-provider-tests"), "Secret written in plaintext");
             var savedSettings = ProviderSettings.Load(temporary);
             Check(savedSettings.DarkMode == true, "Theme preference is not persisted");
+            Check(savedSettings.Layout == WidgetLayout.TwoRows, "Widget layout preference is not persisted");
             var loaded = savedSettings.Providers;
             Check(loaded.All(p => !p.Enabled) && loaded[0].ReadKey() == "test-secret-for-provider-tests", "Persistence of zero visible providers or encrypted key");
             loaded[0].SetKey("");
@@ -205,7 +209,7 @@ internal static class ProviderTests
                 };
                 states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
                 states.Single(s => s.Definition.Id == "opencode").Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(3)), new("Mensual", "50%", 50, DateTimeOffset.Now.AddDays(12))]);
-                using var form = new ConfigurationForm(states, null, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
+                using var form = new ConfigurationForm(states, null, WidgetLayout.SingleRow, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
                 form.PerformLayout();
@@ -254,7 +258,7 @@ internal static class ProviderTests
 
                 TrayPreferences? savedSettings = null;
                 bool? savedStartup = null;
-                using var editor = new ConfigurationForm(states, null, true, (preferences, startup) => {
+                using var editor = new ConfigurationForm(states, null, WidgetLayout.TwoRows, true, (preferences, startup) => {
                     savedSettings = preferences;
                     savedStartup = startup;
                 }) { Opacity = 0, ShowInTaskbar = false };
@@ -269,12 +273,15 @@ internal static class ProviderTests
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
                 var tabs = controls.OfType<TabControl>().Single();
                 tabs.SelectedIndex = 1;
-                var theme = controls.OfType<ComboBox>().Single();
+                var theme = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Tema");
                 theme.Focus();
                 theme.DroppedDown = true;
                 Check(theme.DroppedDown, "Theme selector must open its native dropdown");
                 theme.DroppedDown = false;
                 theme.SelectedIndex = 2;
+                var distribution = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Distribución del widget");
+                Check(distribution.SelectedIndex == 1, "The layout selector must reflect the current setting");
+                distribution.SelectedIndex = 0;
                 tabs.SelectedIndex = 0;
                 foreach (ListViewItem item in list.Items) item.Selected = false;
                 int openCodeIndex = list.Items.Cast<ListViewItem>().ToList().FindIndex(i => ((ProviderPreference)i.Tag!).Id == "opencode");
@@ -290,6 +297,7 @@ internal static class ProviderTests
                 controls.OfType<Button>().Single(b => b.Text == "Guardar").PerformClick();
                 var saved = savedSettings?.Providers;
                 Check(savedSettings?.DarkMode == true && savedStartup == false, "Configuration UI failed to save theme or startup");
+                Check(savedSettings?.Layout == WidgetLayout.SingleRow, "Configuration UI failed to save the selected layout");
                 Check(saved is not null && saved.All(p => !p.Enabled) && saved[openCodeIndex - 1].Id == "opencode"
                     && saved[openCodeIndex - 1].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
             }

@@ -16,7 +16,7 @@ internal sealed class ConfigurationForm : Form
         AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12), ColumnCount = 1 };
     private ProviderPreference? _editing;
     private bool _loading, _edited, _testing;
-    public ConfigurationForm(IReadOnlyList<ProviderState> providers, bool? darkMode, bool startWithWindows,
+    public ConfigurationForm(IReadOnlyList<ProviderState> providers, bool? darkMode, WidgetLayout widgetLayout, bool startWithWindows,
         Action<TrayPreferences, bool> savePreferences)
     {
         _providers = providers;
@@ -44,6 +44,12 @@ internal sealed class ConfigurationForm : Form
         theme.SelectedIndex = darkMode switch { true => 2, false => 1, null => 0 };
         appearance.Controls.Add(new Label { Text = "Tema", AutoSize = true });
         appearance.Controls.Add(theme);
+        var distribution = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            AccessibleName = "Distribución del widget", Width = 250 };
+        distribution.Items.AddRange(["Una fila", "Dos filas"]);
+        distribution.SelectedIndex = widgetLayout == WidgetLayout.TwoRows ? 1 : 0;
+        appearance.Controls.Add(new Label { Text = "Distribución del widget", AutoSize = true, Margin = new Padding(3, 12, 3, 0) });
+        appearance.Controls.Add(distribution);
         var other = AddPage("Otras opciones");
         var startup = new CheckBox { Text = "Arrancar con Windows", AutoSize = true, Checked = startWithWindows };
         other.Controls.Add(startup);
@@ -118,7 +124,8 @@ internal sealed class ConfigurationForm : Form
                     var p = (ProviderPreference)item.Tag!; p.Enabled = item.Checked; return p;
                 }).ToList();
                 bool? selectedTheme = theme.SelectedIndex switch { 1 => false, 2 => true, _ => null };
-                savePreferences(new TrayPreferences(preferences, selectedTheme), startup.Checked);
+                var selectedLayout = distribution.SelectedIndex == 1 ? WidgetLayout.TwoRows : WidgetLayout.SingleRow;
+                savePreferences(new TrayPreferences(preferences, selectedTheme, selectedLayout), startup.Checked);
                 DialogResult = DialogResult.OK;
                 Close();
             }
