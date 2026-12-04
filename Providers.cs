@@ -78,8 +78,20 @@ internal sealed class ProviderPreference
 
 internal enum WidgetLayout { SingleRow, TwoRows }
 
+internal sealed record AlertRule(string ProviderId, string Label, bool Enabled, int Percent);
+
 internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool? DarkMode = null,
-    WidgetLayout Layout = WidgetLayout.SingleRow);
+    WidgetLayout Layout = WidgetLayout.SingleRow, bool? AlertsEnabled = null, int? AlertPercent = null,
+    int? AlertSeconds = null, bool? AlertPauseOnHover = null, List<AlertRule>? AlertRules = null)
+{
+    public bool EffectiveAlertsEnabled => AlertsEnabled ?? true;
+    public int EffectiveAlertPercent => Math.Clamp(AlertPercent ?? 80, 1, 100);
+    public int EffectiveAlertSeconds => Math.Clamp(AlertSeconds ?? 30, 0, 86_400);
+    public bool EffectiveAlertPauseOnHover => AlertPauseOnHover ?? true;
+    public IReadOnlyList<AlertRule> EffectiveAlertRules => AlertRules is null
+        ? AlertRuleCatalog.Defaults(Providers, EffectiveAlertPercent)
+        : AlertRuleCatalog.Normalize(AlertRules);
+}
 
 internal static class ProviderSettings
 {

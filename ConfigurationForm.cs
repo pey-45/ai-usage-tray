@@ -14,12 +14,20 @@ internal sealed class ConfigurationForm : Form
     private readonly TabPage _providersTab = new("Proveedores") { AutoScroll = true };
     private readonly TableLayoutPanel _providerLayout = new() { Dock = DockStyle.Top, AutoSize = true,
         AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12), ColumnCount = 1 };
+    private readonly List<AlertRule> _alertRules;
     private ProviderPreference? _editing;
     private bool _loading, _edited, _testing;
+    private bool _openUsageRequested;
+    public bool OpenUsageRequested => _openUsageRequested;
+    public void RequestOpenUsage() => _openUsageRequested = true;
     public ConfigurationForm(IReadOnlyList<ProviderState> providers, bool? darkMode, WidgetLayout widgetLayout, bool startWithWindows,
-        Action<TrayPreferences, bool> savePreferences)
+        Action<TrayPreferences, bool> savePreferences, bool alertsEnabled = true, int alertPercent = 80,
+        int alertSeconds = 30, bool alertPauseOnHover = true, IReadOnlyList<AlertRule>? alertRules = null,
+        Action<ProviderState, IReadOnlyList<AlertRule>, int, bool>? previewAlert = null)
     {
         _providers = providers;
+        _alertRules = AlertRuleCatalog.Normalize(alertRules
+            ?? AlertRuleCatalog.Defaults(providers.Select(provider => provider.Preference), alertPercent));
         SuspendLayout();
         Text = "Configuración · AI Usage Tray";
         AutoScaleDimensions = new SizeF(96f, 96f);
@@ -53,6 +61,198 @@ internal sealed class ConfigurationForm : Form
         var other = AddPage("Otras opciones");
         var startup = new CheckBox { Text = "Arrancar con Windows", AutoSize = true, Checked = startWithWindows };
         other.Controls.Add(startup);
+
+        var alertsPage = AddPage("Avisos");
+        alertsPage.Controls.Add(new Label
+        {
+            Text = "Elige qué límites (Sesión, Semanal, Mensual) de cada proveedor generan un aviso. El aviso aparece junto a la barra de tareas.",
+            AutoSize = true,
+            MaximumSize = new Size(600, 0),
+            Margin = new Padding(0, 0, 0, 10)
+        });
+        var alerts = new CheckBox
+        {
+            Text = "Mostrar avisos de límite",
+            AutoSize = true,
+            Checked = alertsEnabled
+        };
+        alertsPage.Controls.Add(alerts);
+        var alertOptions = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents = false,
+            Enabled = alertsEnabled,
+            Margin = new Padding(0)
+        };
+        var alertProviderRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(20, 4, 0, 0)
+        };
+        alertProviderRow.Controls.Add(new Label { Text = "Proveedor", AutoSize = true, Margin = new Padding(0, 6, 10, 0) });
+        var alertProvider = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 240,
+            AccessibleName = "Proveedor de avisos"
+        };
+        foreach (var provider in providers) alertProvider.Items.Add(new ProviderItem(provider));
+        alertProviderRow.Controls.Add(alertProvider);
+        alertOptions.Controls.Add(alertProviderRow);
+        var alertSummary = new Label
+        {
+            AutoSize = true,
+            MaximumSize = new Size(560, 0),
+            ForeColor = SystemColors.GrayText,
+            Margin = new Padding(40, 2, 0, 4)
+        };
+        alertOptions.Controls.Add(alertSummary);
+        var alertButtons = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Margin = new Padding(20, 4, 0, 0)
+        };
+        var configureAlerts = new Button { Text = "Configurar avisos…", AutoSize = true };
+        var testAlert = new Button { Text = "Probar aviso", AutoSize = true, Enabled = false };
+        alertButtons.Controls.Add(configureAlerts);
+        alertButtons.Controls.Add(testAlert);
+        alertOptions.Controls.Add(alertButtons);
+
+        int initialSeconds = alertSeconds > 0 ? alertSeconds : 30;
+        bool initialMinutes = initialSeconds >= 60 && initialSeconds % 60 == 0;
+        var autoClose = new CheckBox
+        {
+            Text = "Cerrar el aviso automáticamente",
+            AutoSize = true,
+            Checked = alertSeconds > 0,
+            Margin = new Padding(20, 8, 0, 0)
+        };
+        alertOptions.Controls.Add(autoClose);
+        var durationRow = new FlowLayoutPanel
+        {
+            AutoSize = true,
+            FlowDirection = FlowDirection.LeftToRight,
+            WrapContents = false,
+            Enabled = autoClose.Checked,
+            Margin = new Padding(40, 2, 0, 0)
+        };
+        durationRow.Controls.Add(new Label { Text = "Después de", AutoSize = true, Margin = new Padding(0, 4, 8, 0) });
+        var durationValue = new NumericUpDown
+        {
+            Minimum = 1,
+            Maximum = initialMinutes ? 60 : 3600,
+            Value = initialMinutes ? Math.Clamp(initialSeconds / 60, 1, 60) : Math.Clamp(initialSeconds, 1, 3600),
+            Width = 64,
+            TextAlign = HorizontalAlignment.Right,
+            AccessibleName = "Duración del aviso"
+        };
+        durationRow.Controls.Add(durationValue);
+        var durationUnit = new ComboBox
+        {
+            DropDownStyle = ComboBoxStyle.DropDownList,
+            Width = 90,
+            AccessibleName = "Unidad de duración"
+        };
+        durationUnit.Items.AddRange(["segundos", "minutos"]);
+        durationUnit.SelectedIndex = initialMinutes ? 1 : 0;
+        durationUnit.SelectedIndexChanged += (_, _) =>
+        {
+            bool minutes = durationUnit.SelectedIndex == 1;
+            int value = (int)durationValue.Value;
+            durationValue.Maximum = minutes ? 60 : 3600;
+            durationValue.Value = minutes
+                ? Math.Clamp(Math.Max(1, (int)Math.Round(value / 60d)), 1, 60)
+                : Math.Clamp(value * 60, 1, 3600);
+        };
+        durationRow.Controls.Add(durationUnit);
+        alertOptions.Controls.Add(durationRow);
+
+        var pauseOnHover = new CheckBox
+        {
+            Text = "Pausar el cierre mientras el cursor esté sobre el aviso",
+            AutoSize = true,
+            Checked = alertPauseOnHover,
+            Enabled = autoClose.Checked,
+            Margin = new Padding(40, 6, 0, 0)
+        };
+        alertOptions.Controls.Add(pauseOnHover);
+        alertOptions.Controls.Add(new Label
+        {
+            Text = "Se avisa una vez por límite y se repite tras el reinicio. Haz clic en el aviso para abrir el panel de uso. Desmarca el cierre automático para que permanezca hasta pulsar ✕.",
+            AutoSize = true,
+            MaximumSize = new Size(600, 0),
+            Margin = new Padding(20, 10, 0, 0)
+        });
+        alertsPage.Controls.Add(alertOptions);
+        alerts.CheckedChanged += (_, _) => alertOptions.Enabled = alerts.Checked;
+        alertProvider.SelectedIndexChanged += (_, _) => UpdateAlertSummary();
+        configureAlerts.Click += (_, _) => ConfigureAlerts();
+        testAlert.Click += (_, _) => TestAlert();
+        autoClose.CheckedChanged += (_, _) =>
+        {
+            durationRow.Enabled = autoClose.Checked;
+            pauseOnHover.Enabled = autoClose.Checked;
+        };
+        if (alertProvider.Items.Count > 0) alertProvider.SelectedIndex = 0;
+        UpdateAlertSummary();
+
+        int SelectedAlertSeconds() => autoClose.Checked
+            ? (durationUnit.SelectedIndex == 1 ? (int)durationValue.Value * 60 : (int)durationValue.Value)
+            : 0;
+
+        ProviderState? SelectedAlertProvider() => (alertProvider.SelectedItem as ProviderItem)?.State;
+
+        void UpdateAlertSummary()
+        {
+            var provider = SelectedAlertProvider();
+            if (provider is null)
+            {
+                alertSummary.Text = "";
+                testAlert.Enabled = false;
+                return;
+            }
+            var enabled = _alertRules
+                .Where(rule => rule.ProviderId == provider.Definition.Id && rule.Enabled)
+                .ToDictionary(rule => rule.Label);
+            var labels = AlertRuleCatalog.AvailableLabels(provider).Where(enabled.ContainsKey).ToArray();
+            string summary = labels.Length == 0
+                ? "Sin avisos configurados."
+                : string.Join(" · ", labels.Select(label => $"{label} {enabled[label].Percent} %"));
+            if (!provider.Preference.Enabled) summary += " (proveedor desactivado en Proveedores)";
+            alertSummary.Text = summary;
+            testAlert.Enabled = previewAlert is not null && labels.Length > 0;
+        }
+
+        void ConfigureAlerts()
+        {
+            var provider = SelectedAlertProvider();
+            using var dialog = new AlertProviderForm(_providers, _alertRules, alertPercent, provider?.Definition.Id);
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            _alertRules.Clear();
+            _alertRules.AddRange(dialog.Rules);
+            var selectedId = dialog.SelectedProviderId;
+            if (selectedId is not null)
+            {
+                var item = alertProvider.Items.Cast<ProviderItem>()
+                    .FirstOrDefault(candidate => candidate.State.Definition.Id == selectedId);
+                if (item is not null) alertProvider.SelectedItem = item;
+            }
+            UpdateAlertSummary();
+        }
+
+        void TestAlert()
+        {
+            var provider = SelectedAlertProvider();
+            if (provider is null) return;
+            previewAlert?.Invoke(provider,
+                _alertRules.Where(rule => rule.ProviderId == provider.Definition.Id).ToArray(),
+                SelectedAlertSeconds(), pauseOnHover.Checked);
+        }
 
         FlowLayoutPanel AddPage(string title)
         {
@@ -125,7 +325,9 @@ internal sealed class ConfigurationForm : Form
                 }).ToList();
                 bool? selectedTheme = theme.SelectedIndex switch { 1 => false, 2 => true, _ => null };
                 var selectedLayout = distribution.SelectedIndex == 1 ? WidgetLayout.TwoRows : WidgetLayout.SingleRow;
-                savePreferences(new TrayPreferences(preferences, selectedTheme, selectedLayout), startup.Checked);
+                savePreferences(new TrayPreferences(preferences, selectedTheme, selectedLayout,
+                    alerts.Checked, alertPercent, SelectedAlertSeconds(), pauseOnHover.Checked, _alertRules.ToList()),
+                    startup.Checked);
                 DialogResult = DialogResult.OK;
                 Close();
             }
@@ -248,5 +450,10 @@ internal sealed class ConfigurationForm : Form
         item.SubItems[1].Text = reading.Error ?? (reading.IsDemo ? "Datos de demo" : "Conectado");
         if (_editing?.Id == preference.Id)
             _status.Text = reading.Error ?? (reading.IsDemo ? "Datos de demo" : "Conexión correcta");
+    }
+
+    private sealed record ProviderItem(ProviderState State)
+    {
+        public override string ToString() => State.Definition.Name;
     }
 }

@@ -11,6 +11,10 @@
 - [x] **Mostrar el límite mensual de OpenCode Go también en el widget.** Debe aparecer junto a los indicadores de sesión y semanal, con su detalle en el panel de uso.
 - [x] **Retirar temporalmente Ollama Cloud y OpenRouter.** Ocultarlos en el widget, el panel y Configuración, y dejar de consultarlos mientras se revisa su integración.
 
+## Avisos
+
+- [x] **Avisar al acercarse al límite semanal o mensual.** Cuando el uso alcanza el porcentaje configurado (80 % por defecto), aparece un aviso junto a la barra de tareas con las métricas afectadas y su reinicio. Se avisa una sola vez por cada límite hasta su reinicio. En la pestaña **Avisos** se elige el proveedor, se activan sus límites (Sesión, Semanal, Mensual) con umbral independiente y se ajustan la duración (segundos o minutos, o permanente hasta cerrar) y la pausa al pasar el cursor; también hay un botón para probar el aviso del proveedor seleccionado.
+
 ## Diseño y textos
 
 - [x] **Acercar los porcentajes al icono de su proveedor.** Reducir el espacio entre el icono y las cifras para que se lean como un grupo.

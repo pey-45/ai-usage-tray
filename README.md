@@ -16,6 +16,10 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
 - **Clic izquierdo:** panel con el detalle y la hora de reinicio de cada límite.
 - **Doble clic** o enlace **Actualizar** del panel: refresca al momento.
 - **Clic derecho:** actualizar, configuración y salir.
+- **Aviso de límite:** cuando el uso de un proveedor alcanza un límite configurado
+  (por defecto, semanal/mensual al 80 %), aparece un aviso junto a la barra de tareas.
+  Se cierra con la **✕**, se puede cerrar solo tras unos segundos/minutos o permanecer
+  hasta cerrarlo, se repite tras el reinicio de cada límite y al hacer clic abre el panel de uso.
 - Se oculta con aplicaciones a pantalla completa y si la barra está autooculta.
 
 ## De dónde salen los datos
@@ -52,7 +56,11 @@ el resto de proveedores usan su sesión local.
 En **Apariencia** puedes elegir un tema claro, oscuro o el predeterminado de Windows para el widget
 y el panel de uso. En **Distribución del widget** puedes elegir **Una fila** (predeterminada) o
 **Dos filas**, como en la versión 1.1.0. En dos filas, los proveedores se colocan de arriba
-abajo en cada columna. En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
+abajo en cada columna. En **Avisos** puedes activar o desactivar los avisos, elegir el proveedor y
+configurar cada límite (**Sesión**, **Semanal**, **Mensual**) con su propio umbral. También puedes
+decidir si se cierran solos (en segundos o minutos) o permanecen hasta pulsar **✕**, pausar el cierre
+mientras el cursor esté encima y probar el aviso del proveedor seleccionado con **Probar aviso**.
+En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
 
 El widget muestra cada servicio con su logo y sus métricas. El panel de detalle tiene
 desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedores, queda un icono
@@ -77,6 +85,15 @@ Activa OpenCode Go en **Configuración… → Proveedores** para mostrar datos
 marcados como **demo**, sin clave ni peticiones a ese servicio. Claude y Codex siguen usando datos
 reales. Para volver al modo normal, cierra la aplicación y ejecuta `Remove-Item Env:AI_USAGE_TRAY_FAKE`
 en la misma sesión de PowerShell antes de volver a iniciarla.
+
+Para ver una muestra del aviso de límite sin esperar a que OpenCode Go llegue al umbral:
+
+```powershell
+.\UsageTray.exe --demo-alert
+```
+
+También se puede probar desde el código con `dotnet run --project . -- --demo-alert`. El aviso se
+cierra con la **✕**, al hacer clic en él o solo después de 30 segundos.
 
 ## Instalación
 
