@@ -1,12 +1,14 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
-    [string]$Version = '1.1.0',
+    [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$')]
+    [string]$Version = '1.0.0-beta.1',
     [string]$IsccPath
 )
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
 $publishDir = Join-Path $projectRoot 'artifacts\publish'
+# Windows e Inno Setup solo admiten versiones numéricas en los metadatos del fichero.
+$numericVersion = $Version -replace '-.*$', ''
 
 if (-not $IsccPath) {
     $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
@@ -34,10 +36,10 @@ if (-not $IsccPath) {
 
 if (-not (Test-Path -LiteralPath $IsccPath)) { throw "No se encuentra ISCC.exe: $IsccPath" }
 
-& dotnet publish (Join-Path $projectRoot 'UsageTray.csproj') -c Release -r win-x64 --self-contained true '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:DebugType=embedded' "-p:Version=$Version" -o $publishDir
+& dotnet publish (Join-Path $projectRoot 'UsageTray.csproj') -c Release -r win-x64 --self-contained true '-p:PublishSingleFile=true' '-p:IncludeNativeLibrariesForSelfExtract=true' '-p:DebugType=embedded' "-p:Version=$Version" "-p:FileVersion=$numericVersion" -o $publishDir
 if ($LASTEXITCODE -ne 0) { throw 'Ha fallado dotnet publish.' }
 
-& $IsccPath "/DAppVersion=$Version" (Join-Path $projectRoot 'installer\UsageTray.iss')
+& $IsccPath "/DAppVersion=$Version" "/DAppNumericVersion=$numericVersion"(Join-Path $projectRoot 'installer\UsageTray.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Ha fallado la creacion del instalador.' }
 
 Write-Host "Instalador generado: $(Join-Path $projectRoot "artifacts\installer\AI-Usage-Tray-$Version-Setup.exe")"

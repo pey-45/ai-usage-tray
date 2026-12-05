@@ -1,11 +1,15 @@
 #ifndef AppVersion
-  #define AppVersion "1.1.0"
+  #define AppVersion "1.0.0-beta.1"
+#endif
+#ifndef AppNumericVersion
+  #define AppNumericVersion "1.0.0"
 #endif
 
 [Setup]
 AppId={{72466F56-DB53-4947-A923-ED6639B70539}
 AppName=AI Usage Tray
 AppVersion={#AppVersion}
+VersionInfoVersion={#AppNumericVersion}
 AppPublisher=pey-45
 AppPublisherURL=https://github.com/pey-45/ai-usage-tray
 DefaultDirName={localappdata}\Programs\AI Usage Tray
