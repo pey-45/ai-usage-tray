@@ -146,7 +146,7 @@ internal static class Providers
     public static readonly ProviderDefinition[] All = [
         new("claude", "Claude", "Cl", false, "claude"),
         new("codex", "Codex", "Cx", false, "codex"),
-        new("gemini", "Gemini", "Gm", false, "gemini"),
+        new("gemini", "Antigravity", "Ag", false, "antigravity"),
         new("opencode", "OpenCode Go", "Go", false, "opencode", AcceptsKey: true)
     ];
 

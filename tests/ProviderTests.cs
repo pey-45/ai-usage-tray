@@ -520,13 +520,13 @@ internal static class ProviderTests
                     && listedIds.Length == Providers.All.Length,
                     "Configuration must only list active providers");
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
-                var geminiItem = list.Items.Cast<ListViewItem>().Single(item => item.Text == "Gemini");
+                var geminiItem = list.Items.Cast<ListViewItem>().Single(item => item.Text == "Antigravity");
                 Check(geminiItem.SubItems[2].Text == "S 90% · W 90%", "Gemini must start with every window active at 90 %");
                 geminiItem.Selected = true;
                 Application.DoEvents();
                 var limits = Descendants(tabs.TabPages[0]).OfType<GroupBox>().Single();
                 var receive = Descendants(limits).OfType<CheckBox>().Single(check => check.Text == "Recibir avisos");
-                Check(limits.Text == "Avisos de Gemini"
+                Check(limits.Text == "Avisos de Antigravity"
                     && Descendants(limits).OfType<CheckBox>().Where(check => check != receive).Select(check => check.Text)
                         .SequenceEqual(["Sesión", "Semanal"])
                     && Descendants(limits).OfType<CheckBox>().Single(check => check.Text == "Sesión") is { Enabled: true, Checked: true },

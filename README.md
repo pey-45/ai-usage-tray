@@ -1,6 +1,6 @@
 # AI Usage Tray
 
-Muestra en la barra de tareas de Windows el uso de **Claude**, **Codex**, **Gemini** y **OpenCode Go**,
+Muestra en la barra de tareas de Windows el uso de **Claude**, **Codex**, **Antigravity** y **OpenCode Go**,
 en un recuadro transparente a la izquierda de los iconos de la bandeja. Claude y Codex se muestran
 por defecto; los demás se pueden conectar y activar desde **clic derecho → Configuración… → Proveedores**:
 
@@ -42,7 +42,7 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
   [Documentación del endpoint](https://opencode.ai/docs/console/go/#usage).
 - **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
   No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
-  Gemini y OpenCode Go también incluyen sus logos para ambos temas.
+  Antigravity y OpenCode Go también incluyen sus logos para ambos temas.
 
 ## Elegir y conectar proveedores
 
@@ -53,9 +53,9 @@ a su derecha aparece **Conectado** o **No conectado** con el motivo del error.
 **Guardar** aplica los cambios y **Cancelar** los descarta.
 
 Debajo de la lista, en **Avisos de \<proveedor\>**, activa **Recibir avisos** para el proveedor
-seleccionado y elige qué límites avisan. Claude, Codex y Gemini
-ofrecen **Sesión** y **Semanal**. OpenCode Go también ofrece **Mensual**. Los avisos de Gemini
-corresponden a las cuotas de sus propios modelos. Cada límite tiene un umbral del 1 al 100 %,
+seleccionado y elige qué límites avisan. Claude, Codex y Antigravity
+ofrecen **Sesión** y **Semanal**. OpenCode Go también ofrece **Mensual**. Los avisos de Antigravity
+corresponden solo a las cuotas de los modelos Gemini. Cada límite tiene un umbral del 1 al 100 %,
 con un 90 % inicial. Todos los límites empiezan activos.
 La columna **Avisos** resume los límites activos, por ejemplo, **S 90% · W 90% · M 90%**.
 Las compilaciones Debug incluyen **Probar aviso** para el proveedor seleccionado.
