@@ -110,3 +110,15 @@ internal sealed class UsageAlertTracker
         return "dia-" + local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
 }
+
+internal static class UsageAlertText
+{
+    // Una notificación de Windows muestra el título y unas pocas líneas de texto.
+    public static (string Title, string Body) Build(IReadOnlyList<UsageAlertNotice> notices)
+    {
+        if (notices.Count == 1)
+            return ($"{notices[0].ProviderName}: cerca del límite", string.Join("\n", notices[0].Details));
+        return ("Cerca del límite de uso", string.Join("\n", notices.SelectMany(notice =>
+            notice.Details.Select(detail => $"{notice.ProviderName} · {detail}"))));
+    }
+}

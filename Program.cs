@@ -13,16 +13,20 @@ internal static class Program
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (args.Contains("--unregister-notifications"))
+        {
+            UsageNotifier.Unregister();
+            return;
+        }
         if (args.Contains("--demo-alert"))
         {
             var now = DateTimeOffset.Now;
-            using var alert = new UsageAlertForm([
+            UsageNotifier.Show([
                 new("opencode", "OpenCode Go", [
                     $"Semanal 85% · {ProviderPanel.FormatReset(now.AddDays(3), now)}",
                     $"Mensual 82% · {ProviderPanel.FormatReset(now.AddDays(12), now)}"
                 ])
-            ], Rectangle.Empty, UsageAlertForm.IsDarkTaskbarTheme(), null);
-            Application.Run(alert);
+            ]);
             return;
         }
 
@@ -52,7 +56,8 @@ internal sealed class TrayApp : ApplicationContext
     private IReadOnlyList<AlertRule> _alertRules = [];
     private bool _refreshAgain;
     private ProviderPanel? _panel;
-    private UsageAlertForm? _alert;
+    // Acción del clic en la notificación mientras la configuración muestra una vista previa.
+    private Action? _previewOpen;
     private bool _refreshing;
     private bool _configuring;
     private bool _closing;
@@ -80,6 +85,17 @@ internal sealed class TrayApp : ApplicationContext
         _menu.Items.Add("Salir", null, (_, _) => ExitThread());
         _notification.ContextMenuStrip = _menu;
         _notification.DoubleClick += (_, _) => OpenConfiguration();
+        UsageNotifier.OnActivated(() =>
+        {
+            // Llega en otro hilo: el widget puede cerrarse o recrearse mientras tanto.
+            var widget = _widget;
+            try
+            {
+                if (!_closing && !widget.IsDisposed && widget.IsHandleCreated)
+                    widget.BeginInvoke(OpenFromNotification);
+            }
+            catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { }
+        });
 
         _clickTimer.Tick += (_, _) =>
         {
@@ -159,7 +175,6 @@ internal sealed class TrayApp : ApplicationContext
         try
         {
             _panel?.Close();
-            _alert?.Close();
             using var runKey = Registry.CurrentUser.OpenSubKey(RunKey);
             bool startWithWindows = runKey?.GetValue(RunValue) is not null;
             TrayPreferences? saved = null;
@@ -172,8 +187,8 @@ internal sealed class TrayApp : ApplicationContext
 #endif
             );
             var result = form.ShowDialog();
+            _previewOpen = null;
 #if DEBUG
-            _alert?.Close();
             showUsage = form.OpenUsageRequested;
 #endif
             if (result == DialogResult.OK && saved is not null)
@@ -199,7 +214,7 @@ internal sealed class TrayApp : ApplicationContext
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         { MessageBox.Show("No se pudo abrir la configuración de inicio de Windows.", RunValue); }
-        finally { _configuring = false; }
+        finally { _configuring = false; _previewOpen = null; }
 #if DEBUG
         if (showUsage && !_closing) TogglePanel();
 #endif
@@ -268,14 +283,23 @@ internal sealed class TrayApp : ApplicationContext
 
     private void ShowAlerts()
     {
-        if (_configuring || !_widget.Visible) return;
+        // Windows retiene la notificación en pantalla completa o con No molestar.
+        if (_configuring) return;
         var notices = _alerts.Check(VisibleProviders, _alertRules, DateTimeOffset.Now);
         if (notices.Count == 0) return;
-        ShowAlert(notices, () =>
+        UsageNotifier.Show(notices);
+    }
+
+    private void OpenFromNotification()
+    {
+        if (_closing) return;
+        if (_configuring)
         {
-            if (_panel is null) TogglePanel();
-            else _panel.Activate();
-        });
+            _previewOpen?.Invoke();
+            return;
+        }
+        if (_panel is null) TogglePanel();
+        else _panel.Activate();
     }
 
 #if DEBUG
@@ -293,23 +317,10 @@ internal sealed class TrayApp : ApplicationContext
                 ? $"{rule.Label} {shown}% · {ProviderPanel.FormatReset(reset, now)}"
                 : $"{rule.Label} {shown}%");
         }
-        ShowAlert([new(provider.Definition.Id, provider.Definition.Name, details)], open);
+        _previewOpen = open;
+        UsageNotifier.Show([new(provider.Definition.Id, provider.Definition.Name, details)]);
     }
 #endif
-
-    private void ShowAlert(IReadOnlyList<UsageAlertNotice> notices, Action open)
-    {
-        _alert?.Close();
-        bool dark = _darkMode ?? IsDarkTaskbarTheme();
-        var alert = new UsageAlertForm(notices, _widget.Bounds, dark, open);
-        _alert = alert;
-        alert.FormClosed += (_, _) =>
-        {
-            if (ReferenceEquals(_alert, alert)) _alert = null;
-            alert.Dispose();
-        };
-        alert.Show();
-    }
 
     private void TogglePanel()
     {
@@ -348,7 +359,6 @@ internal sealed class TrayApp : ApplicationContext
             _clickTimer.Dispose();
             _widgetTimer.Dispose();
             _panel?.Close();
-            _alert?.Close();
             _widget.Dispose();
             _notification.Dispose();
             _menu.Dispose();

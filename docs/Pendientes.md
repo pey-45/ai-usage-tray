@@ -13,7 +13,7 @@
 
 ## Avisos
 
-- [x] **Avisar al acercarse a un límite de uso.** En **Proveedores**, cada servicio tiene su casilla **Recibir avisos** y un catálogo fijo de límites. **Semanal** y **Mensual** están activos por defecto donde corresponda, con un umbral del 90 %. **Sesión** se puede activar en cualquier proveedor. La columna **Avisos** resume los límites activos. Gemini solo avisa sobre las cuotas de sus propios modelos. El aviso aparece junto a la barra de tareas una vez por límite hasta su reinicio y se cierra a los 30 segundos, con pausa al pasar el cursor. En Debug se puede probar el aviso del proveedor seleccionado.
+- [x] **Avisar al acercarse a un límite de uso.** En **Proveedores**, cada servicio tiene su casilla **Recibir avisos** y un catálogo fijo de límites. **Semanal** y **Mensual** están activos por defecto donde corresponda, con un umbral del 90 %. **Sesión** se puede activar en cualquier proveedor. La columna **Avisos** resume los límites activos. Gemini solo avisa sobre las cuotas de sus propios modelos. El aviso se muestra como notificación nativa de Windows una vez por límite hasta su reinicio; al hacer clic abre el panel de uso. En Debug se puede probar el aviso del proveedor seleccionado.
 
 ## Diseño y textos
 

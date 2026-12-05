@@ -17,9 +17,8 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
 - **Doble clic** o enlace **Actualizar** del panel: refresca al momento.
 - **Clic derecho:** actualizar, configuración y salir.
 - **Aviso de límite:** cuando el uso de un proveedor alcanza un límite configurado
-  (por defecto, semanal/mensual al 90 %), aparece un aviso junto a la barra de tareas.
-  Se cierra con la **✕** o después de 30 segundos, con el temporizador en pausa mientras
-  el cursor esté encima. Se repite tras el reinicio de cada límite y al hacer clic abre el panel de uso.
+  (por defecto, semanal/mensual al 90 %), aparece una notificación de Windows.
+  Queda en el centro de notificaciones, se repite tras el reinicio de cada límite y al hacer clic abre el panel de uso.
 - Se oculta con aplicaciones a pantalla completa y si la barra está autooculta.
 
 ## De dónde salen los datos
@@ -98,8 +97,8 @@ Para ver una muestra del aviso de límite sin esperar a que OpenCode Go llegue a
 .\UsageTray.exe --demo-alert
 ```
 
-También se puede probar desde el código con `dotnet run --project . -- --demo-alert`. El aviso se
-cierra con la **✕** o después de 30 segundos, con pausa mientras el cursor esté encima.
+También se puede probar desde el código con `dotnet run --project . -- --demo-alert`. Se muestra
+como notificación de Windows; si no aparece, revisa que las notificaciones estén activadas para AI Usage Tray.
 
 ## Instalación
 

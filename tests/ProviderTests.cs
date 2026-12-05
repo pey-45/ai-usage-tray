@@ -382,17 +382,17 @@ internal static class ProviderTests
                 details.Save(Path.Combine(directory, "details-bottom.png"));
                 panel.Close();
                 form.Close();
-                using (var alert = new UsageAlertForm([
+                var single = UsageAlertText.Build([
                     new("opencode", "OpenCode Go", ["Semanal 85% · Reinicio lun 30/12 23:59", "Mensual 82%"])
-                ], new Rectangle(900, 1000, 300, 48), false, () => { }) { Opacity = 0, ShowInTaskbar = false })
-                {
-                    alert.Show();
-                    Application.DoEvents();
-                    alert.PerformLayout();
-                    using var alertImage = new Bitmap(alert.Width, alert.Height);
-                    alert.DrawToBitmap(alertImage, new Rectangle(Point.Empty, alertImage.Size));
-                    alertImage.Save(Path.Combine(directory, "alert.png"));
-                }
+                ]);
+                Check(single.Title == "OpenCode Go: cerca del límite", "A single-provider notification names the provider");
+                Check(single.Body == "Semanal 85% · Reinicio lun 30/12 23:59\nMensual 82%", "Each window goes on its own line");
+                var several = UsageAlertText.Build([
+                    new("claude", "Claude", ["Semanal 91%"]),
+                    new("codex", "Codex", ["Sesión 95%"])
+                ]);
+                Check(several.Title == "Cerca del límite de uso", "Several providers share a generic title");
+                Check(several.Body == "Claude · Semanal 91%\nCodex · Sesión 95%", "Each line names its provider");
 
                 TrayPreferences? savedSettings = null;
                 bool? savedStartup = null;

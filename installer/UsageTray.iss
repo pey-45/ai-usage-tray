@@ -45,6 +45,10 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\UsageTray.exe"; Description: "Abrir AI Usage Tray"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+; Remove the Windows notification registration (AUMID, activator and cached icon).
+Filename: "{app}\UsageTray.exe"; Parameters: "--unregister-notifications"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterNotifications"
+
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 begin

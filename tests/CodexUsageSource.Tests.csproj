@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0-windows10.0.17763.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <UseWindowsForms>true</UseWindowsForms>
@@ -14,7 +14,6 @@
     <Compile Include="..\UsageSources.cs" Link="UsageSources.cs" />
     <Compile Include="..\Providers.cs" Link="Providers.cs" />
     <Compile Include="..\UsageAlerts.cs" Link="UsageAlerts.cs" />
-    <Compile Include="..\UsageAlertForm.cs" Link="UsageAlertForm.cs" />
     <Compile Include="..\ConfigurationForm.cs" Link="ConfigurationForm.cs" />
     <Compile Include="..\ProviderPanel.cs" Link="ProviderPanel.cs" />
     <Compile Include="..\ProviderScrollPanel.cs" Link="ProviderScrollPanel.cs" />
