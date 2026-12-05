@@ -35,6 +35,11 @@ internal sealed class ProviderPanel : Form
     private int? _dragOrigin;
     private int _dragOffset;
     private FooterAction _hover, _pressed, _keyboardAction;
+    // Resaltado del pie con fundido corto, como los iconos de la barra de tareas (0 = sin resaltar, 1 = resaltado).
+    private const int HoverInMilliseconds = 100, HoverOutMilliseconds = 200;
+    private readonly double[] _hoverLevel = new double[3];
+    private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 10 };
+    private readonly System.Diagnostics.Stopwatch _hoverClock = new();
     private Color _background, _foreground, _secondary, _divider, _border, _track, _link, _error, _amber, _red;
 
     public ProviderPanel(Func<Task> refresh, Action configure, bool? darkMode = null)
@@ -50,6 +55,7 @@ internal sealed class ProviderPanel : Form
         StartPosition = FormStartPosition.Manual;
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
             | ControlStyles.Opaque | ControlStyles.ResizeRedraw, true);
+        _hoverTimer.Tick += (_, _) => StepHover();
         _ = Handle;
     }
 
@@ -281,6 +287,8 @@ internal sealed class ProviderPanel : Form
         {
             Capture = false;
             _hover = _pressed = _keyboardAction = FooterAction.None;
+            _hoverTimer.Stop();
+            Array.Clear(_hoverLevel);
             _wheelRemainder = 0;
             Cursor = Cursors.Default;
         }
@@ -493,17 +501,70 @@ internal sealed class ProviderPanel : Form
         void DrawAction(FooterAction action, string text, bool enabled)
         {
             var bounds = ActionBounds(action);
-            if (enabled && (_hover == action || _pressed == action))
+            double level = enabled ? _hoverLevel[(int)action] : 0;
+            bool pressed = enabled && _pressed == action && _hover == action;
+            if (pressed || level > 0)
             {
-                bool pressed = _pressed == action && _hover == action;
+                // Pulsado se ve al instante; el resaltado normal aparece y desaparece con fundido.
                 var shade = _dark ? (pressed ? 75 : 57) : (pressed ? 221 : 235);
-                g.FillRectangle(BrushFor(Color.FromArgb(shade, shade, shade)), bounds);
+                var target = Color.FromArgb(shade, shade, shade);
+                double amount = pressed ? 1 : level;
+                FillRounded(g, Color.FromArgb(Mix(_background.R, target.R, amount), Mix(_background.G, target.G, amount),
+                    Mix(_background.B, target.B, amount)), bounds, Px(4));
             }
             TextRenderer.DrawText(g, text, _label, bounds, enabled ? _link : _secondary,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
                 | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
             if (enabled && _keyboardAction == action) ControlPaint.DrawFocusRectangle(g, bounds, _link, _background);
         }
+    }
+
+    private static int Mix(int from, int to, double amount) => (int)Math.Round(from + (to - from) * amount);
+
+    // Lanza el fundido hacia el estado de resaltado actual.
+    private void AnimateHover()
+    {
+        if (!AnimationsEnabled || !SystemAnimations())
+        {
+            for (int i = 0; i < _hoverLevel.Length; i++) _hoverLevel[i] = HoverTarget((FooterAction)i);
+            Invalidate(Footer);
+            return;
+        }
+        if (!_hoverTimer.Enabled) { _hoverClock.Restart(); _hoverTimer.Start(); }
+        Invalidate(Footer);
+    }
+
+    private double HoverTarget(FooterAction action) => action != FooterAction.None
+        && (_hover == action || _pressed == action) && !(action == FooterAction.Refresh && _refreshing) ? 1 : 0;
+
+    private void StepHover()
+    {
+        double elapsed = _hoverClock.Elapsed.TotalMilliseconds;
+        _hoverClock.Restart();
+        bool moving = false;
+        for (int i = 1; i < _hoverLevel.Length; i++)
+        {
+            double target = HoverTarget((FooterAction)i), level = _hoverLevel[i];
+            if (level == target) continue;
+            double step = elapsed / (target > level ? HoverInMilliseconds : HoverOutMilliseconds);
+            _hoverLevel[i] = target > level ? Math.Min(target, level + step) : Math.Max(target, level - step);
+            moving |= _hoverLevel[i] != target;
+        }
+        if (!moving) _hoverTimer.Stop();
+        Invalidate(Footer);
+    }
+
+    private void FillRounded(Graphics g, Color color, Rectangle bounds, int radius)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        int d = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+        using var path = new GraphicsPath();
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d - 1, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d - 1, bounds.Bottom - d - 1, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d - 1, d, d, 90, 90);
+        path.CloseFigure();
+        g.FillPath(BrushFor(color), path);
     }
 
     private void FillPill(Graphics g, Color color, Rectangle bounds)
@@ -570,7 +631,7 @@ internal sealed class ProviderPanel : Form
             Invalidate(Viewport);
         }
         if (_pressed != FooterAction.None || _dragOrigin is not null) Capture = true;
-        Invalidate(Footer);
+        AnimateHover();
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -582,7 +643,7 @@ internal sealed class ProviderPanel : Form
         if (action == _hover) return;
         _hover = action;
         Cursor = action == FooterAction.None ? Cursors.Default : Cursors.Hand;
-        Invalidate(Footer);
+        AnimateHover();
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -590,7 +651,7 @@ internal sealed class ProviderPanel : Form
         base.OnMouseLeave(e);
         _hover = FooterAction.None;
         Cursor = Cursors.Default;
-        Invalidate(Footer);
+        AnimateHover();
     }
 
     protected override void OnMouseUp(MouseEventArgs e)
@@ -607,9 +668,10 @@ internal sealed class ProviderPanel : Form
         base.OnMouseCaptureChanged(e);
         if (Capture) return;
         if (_dragOrigin is not null) Invalidate(Viewport);
-        if (_pressed != FooterAction.None) Invalidate(Footer);
+        bool wasPressed = _pressed != FooterAction.None;
         _dragOrigin = null;
         _pressed = FooterAction.None;
+        if (wasPressed) AnimateHover();
     }
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -670,6 +732,7 @@ internal sealed class ProviderPanel : Form
     {
         base.Dispose(disposing);
         if (!disposing) return;
+        _hoverTimer.Dispose();
         if (_dpi != 0)
         {
             DisposeFonts();

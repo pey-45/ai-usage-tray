@@ -434,6 +434,34 @@ internal static class ProviderTests
                     Check(!panel.Visible && panel.Handle == handle, "Closing animation must hide the reusable panel");
                     panel.OpenAt(anchor);
                     Check(panel.Bounds == preparedBounds, "Reopening after an animated close must return to the same position");
+                    void Pump(int milliseconds)
+                    {
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        while (clock.ElapsedMilliseconds < milliseconds) { Application.DoEvents(); Thread.Sleep(5); }
+                    }
+                    // Resaltado del pie: mensaje de ratón simulado sobre "Configuración…" (a la derecha del pie).
+                    var button = new Point(panel.ClientSize.Width * 3 / 4, panel.ClientSize.Height - panel.LogicalToDeviceUnits(24));
+                    int Shade()
+                    {
+                        using var bitmap = new Bitmap(panel.ClientSize.Width, panel.ClientSize.Height);
+                        panel.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                        return bitmap.GetPixel(button.X - panel.LogicalToDeviceUnits(60), button.Y).R;
+                    }
+                    int idle = Shade();
+                    // Se invocan los eventos sin pasar por Windows, que con el ratón real fuera mandaría WM_MOUSELEAVE al momento.
+                    typeof(Control).GetMethod("OnMouseMove", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(panel, [new MouseEventArgs(MouseButtons.None, 0, button.X, button.Y, 0)]);
+                    int start = Shade();
+                    Pump(45);
+                    int middle = Shade();
+                    Pump(250);
+                    int full = Shade();
+                    Check(start < full && idle < middle && middle < full,
+                        $"Footer hover must fade in instead of appearing at once ({idle}, {start}, {middle}, {full})");
+                    typeof(Control).GetMethod("OnMouseLeave", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .Invoke(panel, [EventArgs.Empty]);
+                    Pump(300);
+                    Check(Shade() == idle, "Footer hover must fade out completely");
                     panel.Dismiss();
                     ProviderPanel.AnimationsEnabled = false;
                 }

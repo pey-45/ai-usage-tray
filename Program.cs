@@ -413,6 +413,11 @@ internal sealed class TrayApp : ApplicationContext
         private bool _dark;
         private bool _needsBackground;
         private bool _hover;
+        // Resaltado al pasar el ratón con fundido, como los iconos de la barra de tareas (0..1).
+        private const int HoverInMilliseconds = 100, HoverOutMilliseconds = 150;
+        private double _hoverLevel;
+        private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 10 };
+        private readonly System.Diagnostics.Stopwatch _hoverClock = new();
         private long? _taskbarHiddenSince;
         private long? _fullscreenSince;
         private nint _fullscreenWindow;
@@ -425,6 +430,7 @@ internal sealed class TrayApp : ApplicationContext
             ShowInTaskbar = false;
             TopMost = true;
             SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
+            _hoverTimer.Tick += (_, _) => StepHover();
             UpdateReading();
             _winEvent = OnWinEvent;
             _foregroundHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, _winEvent,
@@ -478,6 +484,8 @@ internal sealed class TrayApp : ApplicationContext
             if (hide)
             {
                 _hover = false;
+                _hoverTimer.Stop();
+                _hoverLevel = 0;
                 Hide();
                 return;
             }
@@ -633,13 +641,36 @@ internal sealed class TrayApp : ApplicationContext
         {
             base.OnMouseEnter(e);
             _hover = true;
-            Render();
+            AnimateHover();
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             _hover = false;
+            AnimateHover();
+        }
+
+        private void AnimateHover()
+        {
+            if (!ProviderPanel.SystemAnimations())
+            {
+                _hoverLevel = _hover ? 1 : 0;
+                Render();
+                return;
+            }
+            if (!_hoverTimer.Enabled) { _hoverClock.Restart(); _hoverTimer.Start(); }
+        }
+
+        private void StepHover()
+        {
+            double elapsed = _hoverClock.Elapsed.TotalMilliseconds;
+            _hoverClock.Restart();
+            double target = _hover ? 1 : 0;
+            _hoverLevel = _hover
+                ? Math.Min(1, _hoverLevel + elapsed / HoverInMilliseconds)
+                : Math.Max(0, _hoverLevel - elapsed / HoverOutMilliseconds);
+            if (_hoverLevel == target) _hoverTimer.Stop();
             Render();
         }
 
@@ -713,21 +744,43 @@ internal sealed class TrayApp : ApplicationContext
                     alignment.LineAlignment = StringAlignment.Center;
                     graphics.Clear(Color.FromArgb(1, Color.Black));
                     graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    if (_hover || _needsBackground)
+                    if (_hoverLevel > 0 || _needsBackground)
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                        int diameter = Math.Max(1, Math.Min(ScalePixel(12), Math.Min(size.Width, size.Height)));
+                        // Bordes alineados a píxel: sin esto el lado izquierdo y el inferior salen a media intensidad.
+                        graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                        // Radio de 4 px como el resaltado de los iconos de la barra; el fondo forzado conserva el suyo.
+                        int diameter = Math.Max(1, Math.Min(ScalePixel(_needsBackground ? 12 : 8), Math.Min(size.Width, size.Height)));
                         using var outline = new GraphicsPath();
                         outline.AddArc(0, 0, diameter, diameter, 180, 90);
                         outline.AddArc(size.Width - diameter, 0, diameter, diameter, 270, 90);
                         outline.AddArc(size.Width - diameter, size.Height - diameter, diameter, diameter, 0, 90);
                         outline.AddArc(0, size.Height - diameter, diameter, diameter, 90, 90);
                         outline.CloseFigure();
+                        // Valores medidos sobre el resaltado real de Windows 11 en tema oscuro: relleno blanco ~6 %.
                         var background = _needsBackground
                             ? (_dark ? Color.FromArgb(32, 32, 32) : Color.WhiteSmoke)
-                            : (_dark ? Color.FromArgb(20, Color.White) : Color.FromArgb(15, Color.Black));
+                            : (_dark ? Color.FromArgb((int)Math.Round(15 * _hoverLevel), Color.White)
+                                : Color.FromArgb((int)Math.Round(10 * _hoverLevel), Color.Black));
                         using var fill = new SolidBrush(background);
                         graphics.FillPath(fill, outline);
+                        if (!_needsBackground)
+                        {
+                            // Relieve: solo una línea de 1 px arriba (blanco ~5 % sobre el relleno) que sigue las
+                            // esquinas superiores y se desvanece al bajar por ellas. Ni lados ni parte inferior.
+                            float d = diameter - 1;
+                            using var edge = new GraphicsPath();
+                            edge.AddArc(0.5f, 0.5f, d, d, 180, 90);
+                            edge.AddArc(size.Width - 0.5f - d, 0.5f, d, d, 270, 90);
+                            // 26 compensa el suavizado de la línea: queda en ~51 sobre el relleno 41, como en Windows.
+                            int alpha = (int)Math.Round((_dark ? 26 : 60) * _hoverLevel);
+                            using var gradient = new LinearGradientBrush(new RectangleF(0, 0, size.Width, d / 2 + 1),
+                                Color.FromArgb(alpha, Color.White), Color.FromArgb(0, Color.White), LinearGradientMode.Vertical)
+                                { WrapMode = WrapMode.TileFlipXY };
+                            using var pen = new Pen(gradient, 1f);
+                            graphics.DrawPath(pen, edge);
+                        }
+                        graphics.PixelOffsetMode = PixelOffsetMode.Default;
                     }
 
                     var providers = _tray.VisibleProviders;
@@ -843,6 +896,7 @@ internal sealed class TrayApp : ApplicationContext
                     UnhookWinEvent(_foregroundHook);
                 if (_reorderHook != 0)
                     UnhookWinEvent(_reorderHook);
+                _hoverTimer.Dispose();
                 _numberFont?.Dispose();
                 _tagFont?.Dispose();
                 foreach (var logo in _logos.Values) logo.Dispose();
