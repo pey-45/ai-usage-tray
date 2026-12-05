@@ -343,20 +343,28 @@ internal static class ProviderTests
                 using var image = new Bitmap(form.Width, form.Height);
                 form.DrawToBitmap(image, new Rectangle(Point.Empty, image.Size));
                 image.Save(Path.Combine(directory, "providers.png"));
-                using var panel = new ProviderPanel(states, new Rectangle(900, 1000, 300, 48), () => Task.CompletedTask, () => { });
+                IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>()
+                    .SelectMany(c => new[] { c }.Concat(Descendants(c)));
+                var anchor = new Rectangle(900, 1000, 300, 48);
+                ProviderPanel.AnimationsEnabled = false;
+                using var panel = new ProviderPanel(() => Task.CompletedTask, () => { });
                 Check(panel.FormBorderStyle == FormBorderStyle.None && string.IsNullOrEmpty(panel.Text),
                     "Panel must not have a title bar or caption");
-                panel.Opacity = 0;
-                panel.Show();
-                Application.DoEvents();
-                panel.PerformLayout();
+                Check(panel.IsHandleCreated && !panel.Visible, "Panel must pre-create its handle while hidden");
+                var handle = panel.Handle;
                 panel.UpdateReading(states, false);
+                panel.Prepare(anchor);
+                var preparedBounds = panel.Bounds;
+                panel.OpenAt(anchor);
+                Check(panel.Visible && panel.Handle == handle && panel.Bounds == preparedBounds,
+                    "Panel must be positioned before it becomes visible and reuse its prepared handle");
+                Check(panel.Controls.Count == 0, "Panel must draw its content and footer without child controls");
                 using var details = new Bitmap(panel.Width, panel.Height);
                 panel.DrawToBitmap(details, new Rectangle(Point.Empty, details.Size));
                 details.Save(Path.Combine(directory, "details.png"));
-                var scrolling = panel.Controls.OfType<ProviderScrollPanel>().Single();
-                IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Descendants(c)));
-                var panelTexts = Descendants(scrolling.Items).OfType<Label>().Select(l => l.Text).ToArray();
+                var panelTexts = panel.AccessibleDescription!.Split(Environment.NewLine);
+                Check(states.All(p => panelTexts.Contains(p.DisplayName)) && panelTexts.Contains("Sesión"),
+                    "Provider names and metrics must be exposed as accessible text");
                 Check(!panelTexts.Any(t => t.Contains("OpenRouter") || t.Contains("Ollama")),
                     "Removed providers must not appear in ProviderPanel");
                 Check(!panelTexts.Any(t => t.Contains("Consultado a las", StringComparison.OrdinalIgnoreCase)
@@ -365,22 +373,94 @@ internal static class ProviderTests
                     "Query tracking and rate-limit timestamps must be hidden from ProviderPanel");
                 Check(!panelTexts.Any(t => t.StartsWith("Reinicio:", StringComparison.Ordinal)),
                     "Reset labels must not include a colon");
-                scrolling.ScrollWheel(-30, 3);
-                scrolling.ScrollWheel(-30, 3);
-                scrolling.ScrollWheel(-30, 3);
-                Check(scrolling.ScrollOffset == 0, "Partial wheel steps should accumulate");
-                scrolling.ScrollWheel(-30, 3);
-                Check(scrolling.ScrollOffset == 3 * scrolling.Font.Height, "Partial wheel steps must sum to a full movement");
-                scrolling.ScrollWheel(120, 0);
-                Check(scrolling.ScrollOffset == 3 * scrolling.Font.Height, "Respect the Windows setting that disables wheel scrolling");
-                scrolling.ScrollTo(int.MaxValue);
-                Check(scrolling.ScrollOffset > 0, "Details must scroll when content exceeds the viewport");
-                int oldOffset = scrolling.ScrollOffset;
+                panel.ScrollWheel(-30, 3);
+                panel.ScrollWheel(-30, 3);
+                panel.ScrollWheel(-30, 3);
+                Check(panel.ScrollOffset == 0, "Partial wheel steps should accumulate");
+                panel.ScrollWheel(-30, 3);
+                Check(panel.ScrollOffset == 3 * panel.ScrollLineHeight, "Partial wheel steps must sum to a full movement");
+                panel.ScrollWheel(120, 0);
+                Check(panel.ScrollOffset == 3 * panel.ScrollLineHeight, "Respect the Windows setting that disables wheel scrolling");
+                panel.ScrollTo(int.MaxValue);
+                int bottomOffset = panel.ScrollOffset;
+                Check(bottomOffset > 0, "Details must scroll when content exceeds the viewport");
+                panel.ScrollWheel(120, -1);
+                Check(panel.ScrollOffset == Math.Max(0, bottomOffset - panel.ScrollPageHeight),
+                    "Respect the Windows setting that scrolls one page at a time");
+                panel.ScrollTo(bottomOffset);
+                states[0].Reading = states[0].Reading with {
+                    Metrics = states[0].Reading.Metrics.Select(metric => metric with { Text = "91%", Percent = 91 }).ToArray()
+                };
+                panel.UpdateReading(states, true);
+                Check(panel.AccessibleDescription!.Contains("91%"), "Refresh must update the rendered content");
+                Check(panel.ScrollOffset == bottomOffset, "Refresh must preserve scroll position");
                 panel.UpdateReading(states, false);
-                Check(scrolling.ScrollOffset == oldOffset, "Refresh must preserve scroll position");
                 panel.DrawToBitmap(details, new Rectangle(Point.Empty, details.Size));
                 details.Save(Path.Combine(directory, "details-bottom.png"));
+                panel.Dismiss();
+                Check(!panel.Visible && !panel.IsDisposed, "Dismissing the panel must leave it available");
+                panel.OpenAt(anchor);
+                Check(panel.Visible && panel.Handle == handle && panel.ScrollOffset == bottomOffset,
+                    "Reopening must reuse the same window and scroll position");
                 panel.Close();
+                Check(!panel.Visible && panel.Handle == handle, "Closing from Windows must also keep the panel reusable");
+                if (ProviderPanel.SystemAnimations())
+                {
+                    ProviderPanel.AnimationsEnabled = true;
+                    // La animación bloquea el hilo; se capturan fotogramas desde otro hilo.
+                    var frameArea = Screen.FromRectangle(preparedBounds).Bounds;
+                    bool aboveTaskbar = false;
+                    var frames = Task.Run(() =>
+                    {
+                        var shots = new List<(long Ms, Bitmap Image)>();
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        foreach (int at in new[] { 40, 90, 150 })
+                        {
+                            while (clock.ElapsedMilliseconds < at) Thread.Sleep(1);
+                            var shot = new Bitmap(preparedBounds.Width + 16, frameArea.Bottom - preparedBounds.Top + 8);
+                            using (var g = Graphics.FromImage(shot))
+                                g.CopyFromScreen(preparedBounds.Left - 8, preparedBounds.Top - 8, 0, 0, shot.Size);
+                            shots.Add((at, shot));
+                            if (!BelowTaskbar(handle)) aboveTaskbar = true;
+                        }
+                        return shots;
+                    });
+                    panel.OpenAt(anchor);
+                    Check(panel.Visible && panel.Bounds == preparedBounds, "Opening animation must end exactly at the prepared position");
+                    foreach (var (ms, shotImage) in frames.GetAwaiter().GetResult())
+                        using (shotImage) shotImage.Save(Path.Combine(directory, $"animation-{ms}ms.png"));
+                    Check(!aboveTaskbar, "The panel must slide behind the taskbar, never in front of it");
+                    panel.DismissAnimated();
+                    Check(!panel.Visible && panel.Handle == handle, "Closing animation must hide the reusable panel");
+                    panel.OpenAt(anchor);
+                    Check(panel.Bounds == preparedBounds, "Reopening after an animated close must return to the same position");
+                    panel.Dismiss();
+                    ProviderPanel.AnimationsEnabled = false;
+                }
+                var sample = new ProviderState(states[0].Definition, states[0].Preference);
+                var area = Screen.FromRectangle(anchor).WorkingArea;
+                var cursorAnchor = new Rectangle(area.Right - 1, area.Bottom - 1, 0, 0);
+                panel.UpdateReading([sample], false);
+                panel.Prepare(cursorAnchor);
+                int shortHeight = panel.Height;
+                Check(shortHeight < details.Height && area.Contains(panel.Bounds)
+                    && panel.Right == cursorAnchor.Right
+                    && panel.Bottom == cursorAnchor.Top - panel.LogicalToDeviceUnits(8),
+                    "Short details must fit their content and align above the cursor within the working area");
+                Check(panel.AccessibleDescription!.Contains("Esperando la primera consulta…"),
+                    "Providers without readings must show a waiting message");
+                sample.Reading = new([], string.Join(' ', Enumerable.Repeat("Error de conexión", 14)));
+                panel.UpdateReading([sample], false);
+                Check(panel.Height > shortHeight && panel.AccessibleDescription!.Contains(sample.Reading.Error!),
+                    "Long errors must wrap and grow the panel");
+                using var themeImage = new Bitmap(panel.Width, panel.Height);
+                var panelBounds = new Rectangle(Point.Empty, themeImage.Size);
+                panel.SetTheme(true);
+                panel.DrawToBitmap(themeImage, panelBounds);
+                Check(themeImage.GetPixel(5, 5).R == 43, "Forced dark theme must apply to the existing window");
+                panel.SetTheme(false);
+                panel.DrawToBitmap(themeImage, panelBounds);
+                Check(themeImage.GetPixel(5, 5).R == 249, "Forced light theme must apply to the existing window");
                 form.Close();
                 var single = UsageAlertText.Build([
                     new("opencode", "OpenCode Go", ["Semanal 85% · Reinicio lun 30/12 23:59", "Mensual 82%"])
@@ -559,6 +639,22 @@ internal static class ProviderTests
         if (failure is not null) throw failure;
         Console.WriteLine("OK: configuration and details previews rendered.");
     }
+
+    // Recorre el orden Z desde la barra hacia abajo: si aparece el panel, está detrás de ella.
+    private static bool BelowTaskbar(nint panel)
+    {
+        nint window = FindWindow("Shell_TrayWnd", null);
+        if (window == 0) return true;
+        while ((window = GetWindow(window, 2)) != 0)
+            if (window == panel) return true;
+        return false;
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern nint FindWindow(string className, string? windowName);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
 
     private static async Task CheckDemoAsync()
     {

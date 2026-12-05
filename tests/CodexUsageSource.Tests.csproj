@@ -16,6 +16,5 @@
     <Compile Include="..\UsageAlerts.cs" Link="UsageAlerts.cs" />
     <Compile Include="..\ConfigurationForm.cs" Link="ConfigurationForm.cs" />
     <Compile Include="..\ProviderPanel.cs" Link="ProviderPanel.cs" />
-    <Compile Include="..\ProviderScrollPanel.cs" Link="ProviderScrollPanel.cs" />
   </ItemGroup>
 </Project>

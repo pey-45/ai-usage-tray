@@ -48,14 +48,13 @@ internal sealed class TrayApp : ApplicationContext
     private readonly TrayContextMenu _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 1_000 };
     private readonly System.Windows.Forms.Timer _widgetTimer = new() { Interval = 500 };
-    private readonly System.Windows.Forms.Timer _clickTimer = new() { Interval = SystemInformation.DoubleClickTime };
     private List<ProviderState> _providers = [];
     private ProviderState[] VisibleProviders => _providers.Where(p => p.Preference.Enabled).ToArray();
     private readonly NotifyIcon _notification = new() { Icon = SystemIcons.Application, Text = "AI Usage Tray" };
     private readonly UsageAlertTracker _alerts = new();
     private IReadOnlyList<AlertRule> _alertRules = [];
     private bool _refreshAgain;
-    private ProviderPanel? _panel;
+    private readonly ProviderPanel _panel;
     // Acción del clic en la notificación mientras la configuración muestra una vista previa.
     private Action? _previewOpen;
     private bool _refreshing;
@@ -78,12 +77,17 @@ internal sealed class TrayApp : ApplicationContext
         _alertRules = preferences.EffectiveAlertRules;
         SetProviders(preferences.Providers);
         _widget = CreateWidget();
+        _panel = new ProviderPanel(() => RefreshAllAsync(), OpenConfiguration, _darkMode);
         _menu.Items.Add("Actualizar ahora", null, async (_, _) => await RefreshAllAsync());
         // Leave the menu's input loop before showing a dialog with native popups.
         _menu.Items.Add("Configuración…", null, (_, _) => _widget.BeginInvoke(OpenConfiguration));
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add("Salir", null, (_, _) => ExitThread());
         _notification.ContextMenuStrip = _menu;
+        _notification.MouseClick += (_, args) =>
+        {
+            if (args.Button == MouseButtons.Left) TogglePanel(fromClick: true);
+        };
         _notification.DoubleClick += (_, _) => OpenConfiguration();
         UsageNotifier.OnActivated(() =>
         {
@@ -97,11 +101,6 @@ internal sealed class TrayApp : ApplicationContext
             catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { }
         });
 
-        _clickTimer.Tick += (_, _) =>
-        {
-            _clickTimer.Stop();
-            TogglePanel();
-        };
         _widgetTimer.Tick += (_, _) =>
         {
             if (_widget.IsDisposed && !_closing)
@@ -118,20 +117,15 @@ internal sealed class TrayApp : ApplicationContext
         widget.MouseClick += (_, args) =>
         {
             if (args.Button == MouseButtons.Left)
-                _clickTimer.Start();
+                TogglePanel(fromClick: true);
             else if (args.Button == MouseButtons.Right)
                 ShowContextMenu(args.Location);
-        };
-        widget.MouseDown += (_, args) =>
-        {
-            if (args.Button == MouseButtons.Left && args.Clicks == 2)
-                _clickTimer.Stop();
         };
         widget.MouseDoubleClick += async (_, args) =>
         {
             if (args.Button == MouseButtons.Left)
             {
-                _clickTimer.Stop();
+                _panel.Dismiss();
                 await RefreshAllAsync();
             }
         };
@@ -140,7 +134,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void ShowContextMenu(Point location)
     {
-        _clickTimer.Stop();
+        _panel.Dismiss();
         // The widget normally leaves focus alone. A context menu needs a foreground owner
         // so WinForms can dismiss it when Windows activates another window.
         SetForegroundWindow(_widget.Handle);
@@ -155,6 +149,8 @@ internal sealed class TrayApp : ApplicationContext
     {
         Application.Idle -= Start;
         _widget.UpdatePosition();
+        _panel.UpdateReading(VisibleProviders, _refreshing);
+        _panel.Prepare(PanelAnchor);
         _widgetTimer.Start();
         _refreshTimer.Start();
         await RefreshAllAsync();
@@ -174,7 +170,7 @@ internal sealed class TrayApp : ApplicationContext
 #endif
         try
         {
-            _panel?.Close();
+            _panel.Dismiss();
             using var runKey = Registry.CurrentUser.OpenSubKey(RunKey);
             bool startWithWindows = runKey?.GetValue(RunValue) is not null;
             TrayPreferences? saved = null;
@@ -194,6 +190,7 @@ internal sealed class TrayApp : ApplicationContext
             if (result == DialogResult.OK && saved is not null)
             {
                 _darkMode = saved.DarkMode;
+                _panel.SetTheme(_darkMode);
                 _widgetLayout = saved.Layout;
                 _alertRules = saved.EffectiveAlertRules;
                 var previous = _providers;
@@ -278,7 +275,7 @@ internal sealed class TrayApp : ApplicationContext
     {
         _notification.Visible = VisibleProviders.Length == 0;
         _widget.UpdateReading();
-        _panel?.UpdateReading(VisibleProviders, _refreshing);
+        _panel.UpdateReading(VisibleProviders, _refreshing);
     }
 
     private void ShowAlerts()
@@ -298,8 +295,7 @@ internal sealed class TrayApp : ApplicationContext
             _previewOpen?.Invoke();
             return;
         }
-        if (_panel is null) TogglePanel();
-        else _panel.Activate();
+        _panel.OpenAt(PanelAnchor);
     }
 
 #if DEBUG
@@ -322,18 +318,14 @@ internal sealed class TrayApp : ApplicationContext
     }
 #endif
 
-    private void TogglePanel()
-    {
-        if (_panel is not null)
-        {
-            _panel.Close();
-            return;
-        }
+    private Rectangle PanelAnchor => _widget.Visible ? _widget.Bounds : new Rectangle(Cursor.Position, Size.Empty);
 
-        _panel = new ProviderPanel(VisibleProviders, _widget.Bounds, () => RefreshAllAsync(), OpenConfiguration, _darkMode);
-        _panel.FormClosed += (_, _) => _panel = null;
-        _panel.Show();
-        _panel?.Activate();
+    private void TogglePanel(bool fromClick = false)
+    {
+        if (_closing || _configuring) return;
+        if (fromClick && _panel.ConsumeDeactivationClick(Cursor.Position)) return;
+        if (_panel.Visible) _panel.DismissAnimated();
+        else _panel.OpenAt(PanelAnchor);
     }
 
     private static Color UsageColor(double percent, bool dark) => percent switch
@@ -356,9 +348,8 @@ internal sealed class TrayApp : ApplicationContext
             _closing = true;
             Application.Idle -= Start;
             _refreshTimer.Dispose();
-            _clickTimer.Dispose();
             _widgetTimer.Dispose();
-            _panel?.Close();
+            _panel.Dispose();
             _widget.Dispose();
             _notification.Dispose();
             _menu.Dispose();

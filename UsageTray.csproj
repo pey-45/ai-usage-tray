@@ -10,7 +10,7 @@
     <AssemblyTitle>AI Usage Tray</AssemblyTitle>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Remove="tests\**\*.cs" />
+    <Compile Remove="tests\**\*.cs;artifacts\**\*.cs" />
     <EmbeddedResource Include="assets\*.ico" />
     <EmbeddedResource Include="assets\*.png" />
   </ItemGroup>

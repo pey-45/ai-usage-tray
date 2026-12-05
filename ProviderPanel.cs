@@ -1,74 +1,56 @@
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 
 namespace UsageTray;
 
 internal sealed class ProviderPanel : Form
 {
     private const int WsExToolWindow = 0x80;
-    private const int DwmwaWindowCornerPreference = 33;
-    private const int DwmwcpRound = 2;
+    // Duraciones parecidas a los flyouts de Wi-Fi/volumen de Windows 11.
+    private const int OpenMilliseconds = 250, CloseMilliseconds = 160;
+    internal static bool AnimationsEnabled = true;
+    private const int DwmUseImmersiveDarkMode = 20, DwmCornerPreference = 33, DwmBorderColor = 34;
+    private const uint SwpNoSize = 0x0001, SwpNoMove = 0x0002, SwpNoZOrder = 0x0004;
+    private const uint SwpNoActivate = 0x0010, SwpShowWindow = 0x0040;
+    private const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl
+        | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
     private static readonly CultureInfo EsCulture = CultureInfo.GetCultureInfo("es-ES");
+    private static readonly nint HwndTopmost = -1;
 
-    private readonly ProviderScrollPanel _content = new() { Dock = DockStyle.Fill };
-    private readonly LinkLabel _refresh = new() { Text = "Actualizar", AutoSize = true, Margin = new Padding(14, 10, 18, 12) };
-    private readonly FlowLayoutPanel _footer = new() { Dock = DockStyle.Bottom, AutoSize = true };
-    private readonly Panel _footerDivider = new() { Dock = DockStyle.Bottom, Height = 1 };
-    private readonly Font _providerFont;
-    private readonly Font _valueFont;
-    private readonly Font _labelFont;
-    private readonly Font _metaFont;
-    private readonly bool? _darkMode;
-    private ProviderState[] _providers;
-    private bool _refreshing;
-    private Color _borderColor;
+    private readonly Func<Task> _refresh;
+    private readonly Action _configure;
+    private readonly List<LayoutItem> _items = [];
+    private readonly Dictionary<Color, SolidBrush> _brushes = [];
+    private ProviderContent[] _providers = [];
+    private Font _emphasis = null!, _label = null!, _meta = null!;
+    private bool? _darkMode;
+    private bool _dark, _refreshing, _positioning, _nativeBorder, _dismissing;
+    private bool _layoutDirty = true;
+    private Rectangle? _anchor;
+    private DateTime _layoutDate;
+    private (Point Position, long Time)? _deactivation;
+    private int _dpi, _layoutWidth, _contentHeight, _offset, _wheelRemainder;
+    private int? _dragOrigin;
+    private int _dragOffset;
+    private FooterAction _hover, _pressed, _keyboardAction;
+    private Color _background, _foreground, _secondary, _divider, _border, _track, _link, _error, _amber, _red;
 
-    public ProviderPanel(ProviderState[] providers, Rectangle anchor, Func<Task> refresh, Action configure, bool? darkMode = null)
+    public ProviderPanel(Func<Task> refresh, Action configure, bool? darkMode = null)
     {
+        _refresh = refresh;
+        _configure = configure;
         _darkMode = darkMode;
-        _providers = providers;
-        SuspendLayout();
-        Text = "";
         AccessibleName = "Panel de uso de IA";
-        AutoScaleDimensions = new SizeF(96f, 96f);
-        AutoScaleMode = AutoScaleMode.Dpi;
-        Font = new Font("Segoe UI", 9f);
-        _providerFont = new Font("Segoe UI", 11f, FontStyle.Bold);
-        _valueFont = new Font("Segoe UI", 11f, FontStyle.Bold);
-        _labelFont = new Font("Segoe UI", 9f, FontStyle.Regular);
-        _metaFont = new Font("Segoe UI", 8.25f, FontStyle.Regular);
+        AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
-        Padding = new Padding(1);
         ShowInTaskbar = false;
         TopMost = true;
-        KeyPreview = true;
         StartPosition = FormStartPosition.Manual;
-        var screen = Screen.FromRectangle(anchor);
-        Location = screen.WorkingArea.Location;
-        ClientSize = new Size(360, 440);
-        _content.Items.Padding = new Padding(14, 14, 14, 6);
-        var settings = new LinkLabel { Text = "Configuración…", AutoSize = true, Margin = new Padding(0, 10, 14, 12) };
-        _refresh.LinkClicked += async (_, _) => await refresh();
-        settings.LinkClicked += (_, _) => configure();
-        _footer.Controls.Add(_refresh);
-        _footer.Controls.Add(settings);
-        Controls.Add(_content);
-        Controls.Add(_footerDivider);
-        Controls.Add(_footer);
-        _content.SizeChanged += (_, _) => FitCards();
-        _content.DpiChangedAfterParent += (_, _) => FitCards();
-        Load += (_, _) =>
-        {
-            var area = screen.WorkingArea;
-            Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
-            Location = new Point(Math.Clamp(anchor.Right - Width, area.Left, area.Right - Width),
-                Math.Clamp(anchor.Top - Height - LogicalToDeviceUnits(8), area.Top, area.Bottom - Height));
-            UpdateReading(_providers, _refreshing);
-        };
-        Deactivate += (_, _) => Close();
-        KeyDown += (_, e) => { if (e.KeyCode == Keys.Escape) Close(); };
-        ResumeLayout(false);
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+            | ControlStyles.Opaque | ControlStyles.ResizeRedraw, true);
+        _ = Handle;
     }
 
     protected override CreateParams CreateParams
@@ -81,18 +63,228 @@ internal sealed class ProviderPanel : Form
         }
     }
 
+    protected override bool ShowWithoutActivation => true;
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        int preference = DwmwcpRound;
-        _ = DwmSetWindowAttribute(Handle, DwmwaWindowCornerPreference, ref preference, sizeof(int));
+        int round = 2;
+        _ = DwmSetWindowAttribute(Handle, DwmCornerPreference, ref round, sizeof(int));
+        ApplyTheme();
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    public void SetTheme(bool? darkMode)
     {
-        base.OnPaint(e);
-        using var pen = new Pen(_borderColor, 1f);
-        e.Graphics.DrawRectangle(pen, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+        _darkMode = darkMode;
+        ApplyTheme();
+    }
+
+    private void ApplyTheme()
+    {
+        using var theme = _darkMode is null
+            ? Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize") : null;
+        _dark = _darkMode ?? (theme?.GetValue("AppsUseLightTheme") is 0);
+        _background = _dark ? Color.FromArgb(43, 43, 43) : Color.FromArgb(249, 249, 249);
+        _foreground = _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
+        _secondary = _dark ? Color.FromArgb(174, 174, 174) : Color.FromArgb(100, 100, 100);
+        _divider = _dark ? Color.FromArgb(65, 65, 65) : Color.FromArgb(224, 224, 224);
+        _track = _dark ? Color.FromArgb(76, 76, 76) : Color.FromArgb(224, 224, 224);
+        _border = _dark ? Color.FromArgb(83, 83, 83) : SystemColors.ControlDark;
+        _link = _dark ? Color.LightSkyBlue : Color.FromArgb(0, 80, 153);
+        _error = _dark ? Color.Orange : Color.SaddleBrown;
+        _amber = _dark ? Color.Gold : Color.SaddleBrown;
+        _red = _dark ? Color.LightCoral : Color.Firebrick;
+        int dark = _dark ? 1 : 0;
+        _ = DwmSetWindowAttribute(Handle, DwmUseImmersiveDarkMode, ref dark, sizeof(int));
+        int systemBorder = -1; // DWMWA_COLOR_DEFAULT
+        _nativeBorder = DwmSetWindowAttribute(Handle, DwmBorderColor, ref systemBorder, sizeof(int)) == 0;
+        Invalidate();
+    }
+
+    public void Prepare(Rectangle anchor)
+    {
+        _anchor = anchor;
+        PositionPanel();
+    }
+
+    public void OpenAt(Rectangle anchor)
+    {
+        _deactivation = null;
+        if (Visible)
+        {
+            SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+            SetForegroundWindow(Handle);
+            Activate();
+            return;
+        }
+
+        Prepare(anchor);
+        var final = Bounds;
+        nint taskbar = AnimationsEnabled && SystemAnimations() ? TaskbarFor(final) : 0;
+        if (taskbar != 0)
+        {
+            // Empieza escondido detrás de la barra de tareas, justo debajo de ella en el orden Z,
+            // para que la barra tape la parte que aún no ha salido, como el flyout de volumen.
+            int hiddenTop = Math.Max(final.Top, Screen.FromRectangle(final).WorkingArea.Bottom);
+            SetWindowPos(Handle, taskbar, final.Left, hiddenTop, 0, 0, SwpNoSize | SwpNoActivate | SwpShowWindow);
+        }
+        else
+            SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+        // Sincroniza Visible si SetWindowPos no envió WM_SHOWWINDOW a WinForms.
+        if (!Visible) Visible = true;
+        Update();
+        if (taskbar != 0)
+        {
+            // Activar sube la ventana por encima de la barra, así que se activa al terminar de salir.
+            Slide(Top, final.Top, OpenMilliseconds, t => 1 - Math.Pow(1 - t, 4), taskbar);
+            SetWindowPos(Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        }
+        SetForegroundWindow(Handle);
+        Activate();
+    }
+
+    // Oculta deslizando hacia la barra de tareas; Dismiss() oculta al instante.
+    internal void DismissAnimated()
+    {
+        if (!Visible || _dismissing) return;
+        var final = Bounds;
+        nint taskbar = AnimationsEnabled && SystemAnimations() ? TaskbarFor(final) : 0;
+        if (taskbar != 0)
+        {
+            _dismissing = true;
+            try
+            {
+                int hiddenTop = Math.Max(final.Top, Screen.FromRectangle(final).WorkingArea.Bottom);
+                Slide(final.Top, hiddenTop, CloseMilliseconds, t => t * t * t, taskbar);
+            }
+            finally { _dismissing = false; }
+        }
+        Dismiss();
+        if (taskbar != 0) SetWindowPos(Handle, 0, final.Left, final.Top, 0, 0, SwpNoSize | SwpNoActivate | SwpNoZOrder);
+    }
+
+    internal static bool SystemAnimations()
+    {
+        const uint getClientAreaAnimation = 0x1042;
+        bool enabled = true;
+        return !SystemParametersInfo(getClientAreaAnimation, 0, ref enabled, 0) || enabled;
+    }
+
+    // Movimiento sincronizado con el compositor: un paso por fotograma de pantalla (DwmFlush),
+    // sin depender de la resolución de los temporizadores de WinForms. Dura un cuarto de segundo,
+    // así que bloquear el hilo de la interfaz mientras tanto no se nota.
+    private void Slide(int from, int to, int milliseconds, Func<double, double> ease, nint taskbar)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (true)
+        {
+            double t = Math.Min(1, clock.Elapsed.TotalMilliseconds / milliseconds);
+            int top = from + (int)Math.Round((to - from) * ease(t));
+            // En cada paso se recoloca justo debajo de la barra: si algo la reordena (WinForms con TopMost,
+            // el propio Explorer al activar la barra), el panel no llega a cruzarla por delante.
+            SetWindowPos(Handle, taskbar, Left, top, 0, 0, SwpNoSize | SwpNoActivate);
+            // Windows no pinta la parte que estaba fuera de la pantalla: se pinta según va asomando.
+            Update();
+            if (t >= 1) break;
+            if (DwmFlush() != 0) Thread.Sleep(8);
+        }
+    }
+
+    private static nint TaskbarFor(Rectangle bounds)
+    {
+        const uint nearest = 2;
+        var monitor = MonitorFromPoint(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), nearest);
+        foreach (var name in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+        {
+            nint window = 0;
+            while ((window = FindWindowEx(0, window, name, null)) != 0)
+                if (MonitorFromWindow(window, nearest) == monitor && IsWindowVisible(window)) return window;
+        }
+        return 0;
+    }
+
+    private void PositionPanel()
+    {
+        if (_positioning || _anchor is not { } anchor) return;
+        _positioning = true;
+        try
+        {
+            var screen = anchor.Size.IsEmpty ? Screen.FromPoint(anchor.Location) : Screen.FromRectangle(anchor);
+            var area = screen.WorkingArea;
+            // Windows asigna el DPI del monitor al HWND antes de medir el panel oculto.
+            if (!Visible && Screen.FromHandle(Handle).DeviceName != screen.DeviceName)
+                SetWindowPos(Handle, 0, area.Left, area.Top, 1, 1, SwpNoActivate | SwpNoZOrder);
+
+            int dpi = (int)GetDpiForWindow(Handle);
+            if (dpi == 0) dpi = DeviceDpi;
+            int width = Math.Min(Scale(360, dpi), area.Width);
+            BuildLayout(width, dpi, DateTimeOffset.Now);
+            int height = Math.Min(_contentHeight + Px(48) + 2, Math.Min(Px(440), area.Height));
+            int left = Math.Clamp(anchor.Right - width, area.Left, area.Right - width);
+            int top = Math.Clamp(anchor.Top - height - Px(8), area.Top, area.Bottom - height);
+            if (Bounds != new Rectangle(left, top, width, height))
+                SetWindowPos(Handle, 0, left, top, width, height, SwpNoActivate | SwpNoZOrder);
+            ScrollTo(_offset);
+        }
+        finally { _positioning = false; }
+    }
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        // PositionPanel aplica el tamaño calculado para el contenido y el anclaje.
+        e.Cancel = _anchor is not null;
+        base.OnDpiChanged(e);
+        PositionPanel();
+    }
+
+    protected override void OnDeactivate(EventArgs e)
+    {
+        if (Visible && !_dismissing)
+        {
+            var position = Cursor.Position;
+            DismissAnimated();
+            _deactivation = (position, Environment.TickCount64);
+        }
+        base.OnDeactivate(e);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        base.OnFormClosing(e);
+        if (e.CloseReason != CloseReason.UserClosing) return;
+        e.Cancel = true;
+        Dismiss();
+    }
+
+    internal void Dismiss()
+    {
+        _deactivation = null;
+        _dismissing = true;
+        try { Hide(); }
+        finally { _dismissing = false; }
+    }
+
+    internal bool ConsumeDeactivationClick(Point position)
+    {
+        // El clic puede llegar después de que Windows active la barra de tareas.
+        var deactivation = _deactivation;
+        _deactivation = null;
+        var tolerance = SystemInformation.DoubleClickSize;
+        return deactivation is { } previous && Environment.TickCount64 - previous.Time <= SystemInformation.DoubleClickTime
+            && Math.Abs(position.X - previous.Position.X) <= tolerance.Width
+            && Math.Abs(position.Y - previous.Position.Y) <= tolerance.Height;
+    }
+
+    protected override void OnVisibleChanged(EventArgs e)
+    {
+        if (!Visible)
+        {
+            Capture = false;
+            _hover = _pressed = _keyboardAction = FooterAction.None;
+            _wheelRemainder = 0;
+            Cursor = Cursors.Default;
+        }
+        base.OnVisibleChanged(e);
     }
 
     internal static string FormatReset(DateTimeOffset resetAt, DateTimeOffset? now = null)
@@ -109,259 +301,415 @@ internal sealed class ProviderPanel : Form
 
     public void UpdateReading(ProviderState[] providers, bool refreshing)
     {
-        _providers = providers;
-        _refreshing = refreshing;
-        _refresh.Enabled = !refreshing;
-        _refresh.Text = refreshing ? "Actualizando…" : "Actualizar";
-        int scroll = _content.ScrollOffset;
-        _content.Items.SuspendLayout();
-        foreach (Control control in _content.Items.Controls.Cast<Control>().ToArray()) control.Dispose();
-        bool dark = _darkMode ?? RegistryTheme();
-        BackColor = dark ? Color.FromArgb(32, 32, 32) : Color.White;
-        ForeColor = dark ? Color.WhiteSmoke : Color.FromArgb(24, 24, 24);
-        _borderColor = dark ? Color.FromArgb(64, 64, 64) : Color.FromArgb(210, 210, 210);
-        var dividerColor = dark ? Color.FromArgb(52, 52, 52) : Color.FromArgb(232, 232, 232);
-        var labelColor = dark ? Color.FromArgb(212, 212, 212) : Color.FromArgb(68, 68, 68);
-        var secondary = dark ? Color.FromArgb(152, 152, 152) : Color.FromArgb(112, 112, 112);
-        _footerDivider.BackColor = dividerColor;
-        foreach (var link in _footer.Controls.OfType<LinkLabel>())
+        var content = providers.Select(p => new ProviderContent(p.DisplayName,
+            p.Reading.RetryAt is null ? p.Reading.Error : null, p.Reading.Metrics)).ToArray();
+        if (content.Length != _providers.Length || content.Where((p, i) => p.Name != _providers[i].Name
+            || p.Error != _providers[i].Error || !p.Metrics.SequenceEqual(_providers[i].Metrics)).Any())
         {
-            link.LinkColor = link.VisitedLinkColor = dark ? Color.LightSkyBlue : Color.RoyalBlue;
-            link.ActiveLinkColor = dark ? Color.White : Color.DarkBlue;
-            link.DisabledLinkColor = secondary;
+            _providers = content;
+            _layoutDirty = true;
         }
-
-        int width = _content.ContentWidth;
-        var now = DateTimeOffset.Now;
-        for (int p = 0; p < providers.Length; p++)
+        if (_refreshing != refreshing)
         {
-            var provider = providers[p];
-            if (p > 0)
+            _refreshing = refreshing;
+            Invalidate(Footer);
+        }
+        PositionPanel();
+    }
+
+    private static int Scale(int value, int dpi) => (int)Math.Round(value * dpi / 96d);
+    private int Px(int value) => Scale(value, _dpi);
+
+    private void BuildLayout(int width, int dpi, DateTimeOffset now)
+    {
+        var date = now.ToLocalTime().Date;
+        if (!_layoutDirty && _layoutWidth == width && _dpi == dpi && _layoutDate == date) return;
+        if (_dpi != dpi)
+        {
+            if (_dpi != 0)
             {
-                _content.Items.Controls.Add(new Panel
-                {
-                    BackColor = dividerColor,
-                    Width = width,
-                    Height = 1,
-                    Margin = new Padding(0, LogicalToDeviceUnits(2), 0, LogicalToDeviceUnits(14))
-                });
+                _offset = (int)Math.Round(_offset * (double)dpi / _dpi);
+                DisposeFonts();
+            }
+            _dpi = dpi;
+            _emphasis = new Font("Segoe UI Semibold", 15f * dpi / 96, FontStyle.Regular, GraphicsUnit.Pixel);
+            _label = new Font("Segoe UI", 13f * dpi / 96, FontStyle.Regular, GraphicsUnit.Pixel);
+            _meta = new Font("Segoe UI", 12f * dpi / 96, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
+        _layoutDirty = false;
+        _layoutWidth = width;
+        _layoutDate = date;
+        _items.Clear();
+        int left = Px(16);
+        int lineWidth = Math.Max(1, width - left - Px(18));
+        int y = Px(14);
+        foreach (var provider in _providers)
+        {
+            if (_items.Count != 0)
+            {
+                y += Px(10);
+                _items.Add(new(null, new Rectangle(left, y, lineWidth, 1)));
+                y += Px(12);
             }
 
-            var card = new FlowLayoutPanel
+            AddText(provider.Name, TextStyle.Heading, Px(8));
+            if (provider.Error is { Length: > 0 } error) AddText(error, TextStyle.Error, Px(8));
+            for (int i = 0; i < provider.Metrics.Count; i++)
             {
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
-                Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8))
-            };
-            card.Controls.Add(new Label
-            {
-                Text = provider.DisplayName,
-                Font = _providerFont,
-                ForeColor = ForeColor,
-                AutoSize = true,
-                MaximumSize = new Size(width, 0),
-                Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(10))
-            });
-
-            bool showError = provider.Reading.Error is not null && provider.Reading.RetryAt is null;
-            if (showError)
-            {
-                card.Controls.Add(new Label
-                {
-                    Text = provider.Reading.Error,
-                    Font = _labelFont,
-                    ForeColor = dark ? Color.Orange : Color.SaddleBrown,
-                    AutoSize = true,
-                    MaximumSize = new Size(width, 0),
-                    Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(8))
-                });
-            }
-
-            for (int i = 0; i < provider.Reading.Metrics.Count; i++)
-            {
-                var metric = provider.Reading.Metrics[i];
-                bool isLast = i == provider.Reading.Metrics.Count - 1;
-                int blockGap = isLast ? LogicalToDeviceUnits(4) : LogicalToDeviceUnits(12);
-
-                var row = new TableLayoutPanel
-                {
-                    ColumnCount = 2,
-                    RowCount = 1,
-                    AutoSize = true,
-                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    Width = width,
-                    MinimumSize = new Size(width, 0),
-                    MaximumSize = new Size(width, 0),
-                    Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(metric.Percent is not null ? 4 : 2))
-                };
-                row.ColumnStyles.Add(new(SizeType.Percent, 100));
-                row.ColumnStyles.Add(new(SizeType.AutoSize));
-                row.Controls.Add(new Label
-                {
-                    Text = metric.Label,
-                    Font = _labelFont,
-                    ForeColor = labelColor,
-                    AutoSize = true,
-                    Anchor = AnchorStyles.Left | AnchorStyles.Bottom,
-                    Margin = new Padding(0, 0, LogicalToDeviceUnits(8), LogicalToDeviceUnits(1))
-                }, 0, 0);
-                row.Controls.Add(new Label
-                {
-                    Text = metric.Text,
-                    Font = _valueFont,
-                    ForeColor = metric.Percent is { } pct ? ValueColor(pct, dark) : ForeColor,
-                    AutoSize = true,
-                    Anchor = AnchorStyles.Right | AnchorStyles.Bottom,
-                    Margin = Padding.Empty
-                }, 1, 0);
-                card.Controls.Add(row);
+                var metric = provider.Metrics[i];
+                int gap = i + 1 == provider.Metrics.Count ? Px(4) : Px(11);
+                int maxValueWidth = Math.Max(1, lineWidth * 3 / 5);
+                int valueWidth = Math.Clamp(TextRenderer.MeasureText(metric.Text, _emphasis, Size.Empty,
+                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width, 1, maxValueWidth);
+                var valueStyle = metric.Percent switch { >= 90 => TextStyle.Red, >= 75 => TextStyle.Amber, _ => TextStyle.Value };
+                int labelWidth = Math.Max(1, lineWidth - valueWidth - Px(8));
+                int labelHeight = Measure(metric.Label, _label, labelWidth);
+                int valueHeight = Measure(metric.Text, _emphasis, valueWidth);
+                int rowHeight = Math.Max(labelHeight, valueHeight);
+                _items.Add(new(metric.Label, new Rectangle(left, y + rowHeight - labelHeight, labelWidth, labelHeight), TextStyle.Label));
+                _items.Add(new(metric.Text, new Rectangle(left + lineWidth - valueWidth, y + rowHeight - valueHeight,
+                    valueWidth, valueHeight), valueStyle));
+                y += rowHeight;
 
                 if (metric.Percent is { } percent)
                 {
-                    var bar = new MetricBar(percent, dark)
-                    {
-                        Width = width,
-                        Height = LogicalToDeviceUnits(6),
-                        Margin = new Padding(0, 0, 0, metric.ResetAt is not null ? LogicalToDeviceUnits(4) : blockGap),
-                        AccessibleName = metric.Label
-                    };
-                    card.Controls.Add(bar);
+                    y += Px(4);
+                    _items.Add(new(null, new Rectangle(left, y, lineWidth, Px(6)), Percent: percent));
+                    y += Px(6);
                 }
 
                 if (metric.ResetAt is { } reset)
                 {
-                    card.Controls.Add(new Label
-                    {
-                        Text = FormatReset(reset, now),
-                        Font = _metaFont,
-                        ForeColor = secondary,
-                        AutoSize = true,
-                        MaximumSize = new Size(width, 0),
-                        Margin = new Padding(0, 0, 0, blockGap)
-                    });
+                    y += Px(3);
+                    AddText(FormatReset(reset, now), TextStyle.Secondary, 0);
                 }
+                y += gap;
             }
-
-            if (provider.Reading.Metrics.Count == 0 && !showError)
-            {
-                card.Controls.Add(new Label
-                {
-                    Text = "Esperando la primera consulta…",
-                    Font = _labelFont,
-                    ForeColor = secondary,
-                    AutoSize = true,
-                    MaximumSize = new Size(width, 0),
-                    Margin = new Padding(0, 0, 0, LogicalToDeviceUnits(6))
-                });
-            }
-
-            _content.Items.Controls.Add(card);
+            if (provider.Metrics.Count == 0 && provider.Error is not { Length: > 0 })
+                AddText("Esperando la primera consulta…", TextStyle.Secondary, Px(4));
         }
-
-        _content.Items.ResumeLayout(true);
-        _content.RefreshRange();
-        _content.ScrollTo(scroll);
+        _contentHeight = y + Px(10);
+        AccessibleDescription = string.Join(Environment.NewLine, _items.Where(item => item.Text is not null).Select(item => item.Text));
         Invalidate();
+
+        void AddText(string text, TextStyle style, int gap)
+        {
+            int height = Measure(text, TextFont(style), lineWidth);
+            _items.Add(new(text, new Rectangle(left, y, lineWidth, height), style));
+            y += height + gap;
+        }
     }
 
-    private static Color ValueColor(double percent, bool dark) => percent switch
+    private static int Measure(string text, Font font, int width) =>
+        TextRenderer.MeasureText(text, font, new Size(width, int.MaxValue), Wrap).Height;
+
+    private enum TextStyle { Label, Heading, Value, Secondary, Error, Amber, Red }
+    private enum FooterAction { None, Refresh, Configure }
+    private readonly record struct ProviderContent(string Name, string? Error, IReadOnlyList<UsageMetric> Metrics);
+    private readonly record struct LayoutItem(string? Text, Rectangle Bounds, TextStyle Style = TextStyle.Label, double? Percent = null);
+
+    private Font TextFont(TextStyle style) => style switch
     {
-        >= 90 => dark ? Color.LightCoral : Color.Firebrick,
-        >= 75 => dark ? Color.Gold : Color.SaddleBrown,
-        _ => dark ? Color.WhiteSmoke : Color.FromArgb(24, 24, 24)
+        TextStyle.Heading or TextStyle.Value or TextStyle.Amber or TextStyle.Red => _emphasis,
+        TextStyle.Secondary => _meta,
+        _ => _label
     };
 
-    private void FitCards()
+    private Color TextColor(TextStyle style) => style switch
     {
-        int width = _content.ContentWidth;
-        _content.Items.SuspendLayout();
-        foreach (Control item in _content.Items.Controls)
+        TextStyle.Secondary => _secondary,
+        TextStyle.Error => _error,
+        TextStyle.Amber => _amber,
+        TextStyle.Red => _red,
+        _ => _foreground
+    };
+
+    private SolidBrush BrushFor(Color color)
+    {
+        if (!_brushes.TryGetValue(color, out var brush)) _brushes[color] = brush = new SolidBrush(color);
+        return brush;
+    }
+
+    private Rectangle Viewport => new(1, 1, Math.Max(0, ClientSize.Width - 2), Math.Max(0, ClientSize.Height - Px(48) - 2));
+    private Rectangle Footer => new(1, Viewport.Bottom, Viewport.Width, Math.Max(0, ClientSize.Height - Viewport.Bottom - 1));
+    private int MaximumScroll => Math.Max(0, _contentHeight - Viewport.Height);
+    internal int ScrollOffset => _offset;
+    internal int ScrollLineHeight => _label.Height;
+    internal int ScrollPageHeight => Viewport.Height;
+
+    private Rectangle Thumb
+    {
+        get
         {
-            if (item is FlowLayoutPanel card)
+            var viewport = Viewport;
+            int height = Math.Min(viewport.Height, Math.Max(Px(24),
+                (int)((double)viewport.Height * viewport.Height / Math.Max(1, _contentHeight))));
+            int top = MaximumScroll == 0 ? 0 : (int)((double)_offset / MaximumScroll * (viewport.Height - height));
+            return new Rectangle(viewport.Right - Px(9), viewport.Top + top, Px(5), height);
+        }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        var g = e.Graphics;
+        g.FillRectangle(BrushFor(_background), e.ClipRectangle);
+        if (_dpi == 0) return;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        var clip = g.Save();
+        g.IntersectClip(Viewport);
+        foreach (var item in _items)
+        {
+            var bounds = item.Bounds;
+            bounds.Offset(0, Viewport.Top - _offset);
+            if (!Viewport.IntersectsWith(bounds)) continue;
+            if (item.Text is { } text)
             {
-                card.SuspendLayout();
-                foreach (Control control in card.Controls)
-                {
-                    if (control is Label) control.MaximumSize = new Size(width, 0);
-                    else if (control is TableLayoutPanel row)
-                    {
-                        row.MinimumSize = new Size(width, 0);
-                        row.MaximumSize = new Size(width, 0);
-                        row.Width = width;
-                    }
-                    else control.Width = width;
-                }
-                card.ResumeLayout(true);
+                var align = item.Style is TextStyle.Value or TextStyle.Amber or TextStyle.Red
+                    ? TextFormatFlags.Right : TextFormatFlags.Left;
+                TextRenderer.DrawText(g, text, TextFont(item.Style), bounds, TextColor(item.Style),
+                    Wrap | align | TextFormatFlags.PreserveGraphicsClipping);
+            }
+            else if (item.Percent is { } percent)
+            {
+                FillPill(g, _track, bounds);
+                int fill = (int)Math.Round(bounds.Width * Math.Clamp(percent, 0, 100) / 100);
+                if (fill > 0)
+                    FillPill(g, percent >= 90 ? Color.FromArgb(240, 90, 90) : percent >= 75
+                        ? Color.FromArgb(239, 176, 39) : Color.FromArgb(93, 202, 90), bounds with { Width = fill });
             }
             else
-            {
-                item.Width = width;
-            }
+                g.FillRectangle(BrushFor(_divider), bounds);
         }
-        _content.Items.ResumeLayout(true);
-        _content.RefreshRange();
+        if (MaximumScroll > 0)
+            FillPill(g, _dragOrigin is not null ? _secondary : Color.Gray, Thumb);
+        g.Restore(clip);
+
+        g.FillRectangle(BrushFor(_divider), Footer.X, Footer.Y, Footer.Width, 1);
+        DrawAction(FooterAction.Refresh, _refreshing ? "Actualizando…" : "Actualizar", !_refreshing);
+        DrawAction(FooterAction.Configure, "Configuración…", true);
+        if (!_nativeBorder)
+            ControlPaint.DrawBorder(g, ClientRectangle, _border, ButtonBorderStyle.Solid);
+
+        void DrawAction(FooterAction action, string text, bool enabled)
+        {
+            var bounds = ActionBounds(action);
+            if (enabled && (_hover == action || _pressed == action))
+            {
+                bool pressed = _pressed == action && _hover == action;
+                var shade = _dark ? (pressed ? 75 : 57) : (pressed ? 221 : 235);
+                g.FillRectangle(BrushFor(Color.FromArgb(shade, shade, shade)), bounds);
+            }
+            TextRenderer.DrawText(g, text, _label, bounds, enabled ? _link : _secondary,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis
+                | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            if (enabled && _keyboardAction == action) ControlPaint.DrawFocusRectangle(g, bounds, _link, _background);
+        }
+    }
+
+    private void FillPill(Graphics g, Color color, Rectangle bounds)
+    {
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        using var path = new GraphicsPath();
+        int d = Math.Min(bounds.Width, bounds.Height);
+        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        g.FillPath(BrushFor(color), path);
+    }
+
+    private Rectangle ActionBounds(FooterAction action)
+    {
+        int width = Math.Max(0, (Footer.Width - Px(36)) / 2);
+        int left = Footer.Left + Px(14) + (action == FooterAction.Configure ? width + Px(8) : 0);
+        return new Rectangle(left, Footer.Top + Px(6), width, Math.Max(0, Footer.Height - Px(12)));
+    }
+
+    private FooterAction HitAction(Point point) => ActionBounds(FooterAction.Configure).Contains(point)
+        ? FooterAction.Configure : !_refreshing && ActionBounds(FooterAction.Refresh).Contains(point)
+        ? FooterAction.Refresh : FooterAction.None;
+
+    internal void ScrollWheel(int delta, int lines)
+    {
+        if (lines == 0 || MaximumScroll == 0) return;
+        const int wheelDelta = 120;
+        int accumulated = _wheelRemainder + delta;
+        int steps = accumulated / wheelDelta;
+        _wheelRemainder = accumulated % wheelDelta;
+        ScrollTo(_offset - steps * (lines < 0 ? ScrollPageHeight : lines * ScrollLineHeight));
+    }
+
+    internal void ScrollTo(int offset)
+    {
+        int next = Math.Clamp(offset, 0, MaximumScroll);
+        if (next == _offset) return;
+        _offset = next;
+        Invalidate(Viewport);
+    }
+
+    protected override void OnMouseWheel(MouseEventArgs e)
+    {
+        if (ClientRectangle.Contains(e.Location)) ScrollWheel(e.Delta, SystemInformation.MouseWheelScrollLines);
+        base.OnMouseWheel(e);
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        _keyboardAction = FooterAction.None;
+        _pressed = _hover = HitAction(e.Location);
+        if (MaximumScroll > 0 && Viewport.Contains(e.Location) && e.X >= Width - Px(14))
+        {
+            var thumb = Thumb;
+            if (!thumb.Contains(e.Location))
+                ScrollTo((int)((double)(e.Y - Viewport.Top - thumb.Height / 2) * MaximumScroll / Math.Max(1, Viewport.Height - thumb.Height)));
+            _dragOrigin = e.Y;
+            _dragOffset = _offset;
+            Invalidate(Viewport);
+        }
+        if (_pressed != FooterAction.None || _dragOrigin is not null) Capture = true;
+        Invalidate(Footer);
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        if (_dragOrigin is { } origin)
+            ScrollTo(_dragOffset + (int)((double)(e.Y - origin) * MaximumScroll / Math.Max(1, Viewport.Height - Thumb.Height)));
+        var action = HitAction(e.Location);
+        if (action == _hover) return;
+        _hover = action;
+        Cursor = action == FooterAction.None ? Cursors.Default : Cursors.Hand;
+        Invalidate(Footer);
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        _hover = FooterAction.None;
+        Cursor = Cursors.Default;
+        Invalidate(Footer);
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (e.Button != MouseButtons.Left) return;
+        var action = _pressed;
+        Capture = false;
+        if (action == HitAction(e.Location)) InvokeAction(action);
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture) return;
+        if (_dragOrigin is not null) Invalidate(Viewport);
+        if (_pressed != FooterAction.None) Invalidate(Footer);
+        _dragOrigin = null;
+        _pressed = FooterAction.None;
+    }
+
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        switch (keyData)
+        {
+            case Keys.Escape: DismissAnimated(); break;
+            case Keys.Up: ScrollTo(_offset - ScrollLineHeight); break;
+            case Keys.Down: ScrollTo(_offset + ScrollLineHeight); break;
+            case Keys.PageUp: ScrollTo(_offset - ScrollPageHeight); break;
+            case Keys.PageDown: ScrollTo(_offset + ScrollPageHeight); break;
+            case Keys.Home: ScrollTo(0); break;
+            case Keys.End: ScrollTo(MaximumScroll); break;
+            case Keys.Tab:
+            case Keys.Shift | Keys.Tab:
+                _keyboardAction = !_refreshing && (_keyboardAction == FooterAction.Configure
+                    || (_keyboardAction == FooterAction.None && keyData == Keys.Tab))
+                    ? FooterAction.Refresh : FooterAction.Configure;
+                Invalidate(Footer);
+                break;
+            case Keys.Enter:
+            case Keys.Space:
+                InvokeAction(_keyboardAction);
+                break;
+            default: return base.ProcessCmdKey(ref msg, keyData);
+        }
+        return true;
+    }
+
+    private async void InvokeAction(FooterAction action)
+    {
+        if (action == FooterAction.Refresh && !_refreshing) await _refresh();
+        if (action == FooterAction.Configure)
+        {
+            Dismiss();
+            _configure();
+        }
     }
 
     protected override void WndProc(ref Message m)
     {
-        const int settingChange = 0x001A;
-        const int themeChanged = 0x031A;
         base.WndProc(ref m);
-        if (m.Msg is settingChange or themeChanged && Visible && _darkMode is null
-            && RegistryTheme() != (BackColor == Color.FromArgb(32, 32, 32)))
-            UpdateReading(_providers, _refreshing);
+        if (m.Msg is 0x001A or 0x0015 or 0x031A) // WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_THEMECHANGED
+        {
+            ApplyTheme();
+            if (Visible) PositionPanel();
+        }
+    }
+
+    private void DisposeFonts()
+    {
+        _emphasis.Dispose();
+        _label.Dispose();
+        _meta.Dispose();
     }
 
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (disposing)
+        if (!disposing) return;
+        if (_dpi != 0)
         {
-            _providerFont.Dispose();
-            _valueFont.Dispose();
-            _labelFont.Dispose();
-            _metaFont.Dispose();
+            DisposeFonts();
+            _dpi = 0;
         }
-    }
-
-    private static bool RegistryTheme()
-    {
-        using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
-        return key?.GetValue("AppsUseLightTheme") is 0;
+        foreach (var brush in _brushes.Values) brush.Dispose();
+        _brushes.Clear();
     }
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
-    private sealed class MetricBar(double percent, bool dark) : Control
-    {
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            int radius = Height;
-            using var trackBrush = new SolidBrush(dark ? Color.FromArgb(60, 60, 60) : Color.FromArgb(228, 228, 228));
-            FillPill(e.Graphics, trackBrush, 0, 0, Width, Height, radius);
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int width, int height, uint flags);
 
-            int fillWidth = (int)Math.Round(Width * Math.Clamp(percent, 0, 100) / 100.0);
-            if (fillWidth <= 0) return;
-            using var fillBrush = new SolidBrush(percent >= 90 ? Color.FromArgb(240, 90, 90)
-                : percent >= 75 ? Color.FromArgb(239, 176, 39) : Color.FromArgb(93, 202, 90));
-            FillPill(e.Graphics, fillBrush, 0, 0, Math.Max(fillWidth, Height), Height, radius);
-        }
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint hwnd);
 
-        private static void FillPill(Graphics g, Brush brush, int x, int y, int width, int height, int diameter)
-        {
-            if (width <= 0 || height <= 0) return;
-            int d = Math.Min(diameter, Math.Min(width, height));
-            using var path = new GraphicsPath();
-            path.AddArc(x, y, d, d, 180, 90);
-            path.AddArc(x + width - d, y, d, d, 270, 90);
-            path.AddArc(x + width - d, y + height - d, d, d, 0, 90);
-            path.AddArc(x, y + height - d, d, d, 90, 90);
-            path.CloseFigure();
-            g.FillPath(brush, path);
-        }
-    }
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hwnd);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmFlush();
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromPoint(Point point, uint flags);
+
+    [DllImport("user32.dll")]
+    private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(nint hwnd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint FindWindowEx(nint parent, nint after, string className, string? windowName);
+
+    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SystemParametersInfo(uint action, uint param, [MarshalAs(UnmanagedType.Bool)] ref bool value, uint winIni);
 }
