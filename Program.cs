@@ -50,7 +50,6 @@ internal sealed class TrayApp : ApplicationContext
     private readonly NotifyIcon _notification = new() { Icon = SystemIcons.Application, Text = "AI Usage Tray" };
     private readonly UsageAlertTracker _alerts = new();
     private IReadOnlyList<AlertRule> _alertRules = [];
-    private int _alertDefaultPercent = 80;
     private bool _refreshAgain;
     private ProviderPanel? _panel;
     private UsageAlertForm? _alert;
@@ -59,8 +58,6 @@ internal sealed class TrayApp : ApplicationContext
     private bool _closing;
     private bool? _darkMode;
     private WidgetLayout _widgetLayout;
-    private int _alertSeconds = 30;
-    private bool _alertPauseOnHover = true;
 
     public TrayApp()
     {
@@ -73,11 +70,7 @@ internal sealed class TrayApp : ApplicationContext
         }
         _darkMode = preferences.DarkMode;
         _widgetLayout = preferences.Layout;
-        _alerts.Enabled = preferences.EffectiveAlertsEnabled;
-        _alertDefaultPercent = preferences.EffectiveAlertPercent;
         _alertRules = preferences.EffectiveAlertRules;
-        _alertSeconds = preferences.EffectiveAlertSeconds;
-        _alertPauseOnHover = preferences.EffectiveAlertPauseOnHover;
         SetProviders(preferences.Providers);
         _widget = CreateWidget();
         _menu.Items.Add("Actualizar ahora", null, async (_, _) => await RefreshAllAsync());
@@ -160,7 +153,9 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (_configuring) return;
         _configuring = true;
+#if DEBUG
         bool showUsage = false;
+#endif
         try
         {
             _panel?.Close();
@@ -168,50 +163,46 @@ internal sealed class TrayApp : ApplicationContext
             using var runKey = Registry.CurrentUser.OpenSubKey(RunKey);
             bool startWithWindows = runKey?.GetValue(RunValue) is not null;
             TrayPreferences? saved = null;
-            ConfigurationForm? capturedForm = null;
-            var form = new ConfigurationForm(_providers, _darkMode, _widgetLayout, startWithWindows, (preferences, start) => {
+            using var form = new ConfigurationForm(_providers, _darkMode, _widgetLayout, startWithWindows, (preferences, start) => {
                 SaveConfiguration(preferences, startWithWindows, start);
                 saved = preferences;
-            }, _alerts.Enabled, _alertDefaultPercent, _alertSeconds, _alertPauseOnHover, _alertRules,
-                (provider, rules, seconds, pause) => PreviewAlert(provider, rules, seconds, pause, () => {
-                    capturedForm!.RequestOpenUsage();
-                    capturedForm.BeginInvoke(new Action(capturedForm.Close));
-                }));
-            capturedForm = form;
-            using (form)
+            }, _alertRules
+#if DEBUG
+                , PreviewAlert
+#endif
+            );
+            var result = form.ShowDialog();
+#if DEBUG
+            _alert?.Close();
+            showUsage = form.OpenUsageRequested;
+#endif
+            if (result == DialogResult.OK && saved is not null)
             {
-                var result = form.ShowDialog();
-                _alert?.Close();
-                showUsage = form.OpenUsageRequested;
-                if (result == DialogResult.OK && saved is not null)
-                {
-                    _darkMode = saved.DarkMode;
-                    _widgetLayout = saved.Layout;
-                    _alerts.Enabled = saved.EffectiveAlertsEnabled;
-                    _alertDefaultPercent = saved.EffectiveAlertPercent;
-                    _alertRules = saved.EffectiveAlertRules;
-                    _alertSeconds = saved.EffectiveAlertSeconds;
-                    _alertPauseOnHover = saved.EffectiveAlertPauseOnHover;
-                    var previous = _providers;
-                    _providers = saved.Providers.Select(preference => {
-                        var old = previous.First(p => p.Definition.Id == preference.Id);
-                        // Keep in-flight results and rate-limit blocks when the account is unchanged.
-                        if (old.Preference.ProtectedKey == preference.ProtectedKey)
-                        {
-                            old.Preference.Enabled = preference.Enabled;
-                            return old;
-                        }
-                        return new ProviderState(old.Definition, preference, old.Queries);
-                    }).ToList();
-                    UpdateDisplay();
-                    _ = RefreshAllAsync();
-                }
+                _darkMode = saved.DarkMode;
+                _widgetLayout = saved.Layout;
+                _alertRules = saved.EffectiveAlertRules;
+                var previous = _providers;
+                _providers = saved.Providers.Select(preference => {
+                    var old = previous.First(p => p.Definition.Id == preference.Id);
+                    // Keep in-flight results and rate-limit blocks when the account is unchanged.
+                    if (old.Preference.ProtectedKey == preference.ProtectedKey)
+                    {
+                        old.Preference.Enabled = preference.Enabled;
+                        old.Preference.AlertsEnabled = preference.AlertsEnabled;
+                        return old;
+                    }
+                    return new ProviderState(old.Definition, preference, old.Queries);
+                }).ToList();
+                UpdateDisplay();
+                _ = RefreshAllAsync();
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         { MessageBox.Show("No se pudo abrir la configuración de inicio de Windows.", RunValue); }
         finally { _configuring = false; }
+#if DEBUG
         if (showUsage && !_closing) TogglePanel();
+#endif
     }
 
     private static void SaveConfiguration(TrayPreferences preferences, bool previousStartup, bool startup)
@@ -280,37 +271,37 @@ internal sealed class TrayApp : ApplicationContext
         if (_configuring || !_widget.Visible) return;
         var notices = _alerts.Check(VisibleProviders, _alertRules, DateTimeOffset.Now);
         if (notices.Count == 0) return;
-        ShowAlert(notices, _alertSeconds, _alertPauseOnHover, () =>
+        ShowAlert(notices, () =>
         {
             if (_panel is null) TogglePanel();
             else _panel.Activate();
         });
     }
 
-    private void PreviewAlert(ProviderState provider, IReadOnlyList<AlertRule> rules,
-        int autoCloseSeconds, bool pauseOnHover, Action? open)
+#if DEBUG
+    private void PreviewAlert(ProviderState provider, IReadOnlyList<AlertRule> rules, Action open)
     {
         var now = DateTimeOffset.Now;
         var details = new List<string>();
-        foreach (var rule in rules.Where(rule => rule.ProviderId == provider.Definition.Id && rule.Enabled))
+        foreach (var rule in rules)
         {
-            var metric = provider.Reading.Metrics.FirstOrDefault(item => item.Label == rule.Label);
+            var metric = provider.Reading.Metrics.FirstOrDefault(item =>
+                AlertRuleCatalog.MetricWindow(provider.Definition.Id, item) == rule.Label);
             int actual = metric?.Percent is { } percent ? (int)Math.Round(percent) : 0;
             int shown = Math.Clamp(Math.Max(rule.Percent, actual), rule.Percent, 100);
             details.Add(metric?.ResetAt is { } reset
                 ? $"{rule.Label} {shown}% · {ProviderPanel.FormatReset(reset, now)}"
                 : $"{rule.Label} {shown}%");
         }
-        if (details.Count == 0) return;
-        ShowAlert([new(provider.Definition.Id, provider.Definition.Name, details)], autoCloseSeconds, pauseOnHover, open);
+        ShowAlert([new(provider.Definition.Id, provider.Definition.Name, details)], open);
     }
+#endif
 
-    private void ShowAlert(IReadOnlyList<UsageAlertNotice> notices, int autoCloseSeconds, bool pauseOnHover,
-        Action? open = null)
+    private void ShowAlert(IReadOnlyList<UsageAlertNotice> notices, Action open)
     {
         _alert?.Close();
         bool dark = _darkMode ?? IsDarkTaskbarTheme();
-        var alert = new UsageAlertForm(notices, _widget.Bounds, dark, open, autoCloseSeconds, pauseOnHover);
+        var alert = new UsageAlertForm(notices, _widget.Bounds, dark, open);
         _alert = alert;
         alert.FormClosed += (_, _) =>
         {

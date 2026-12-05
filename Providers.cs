@@ -5,11 +5,12 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace UsageTray;
 
 internal sealed record ProviderDefinition(string Id, string Name, string Initials, bool NeedsKey,
-    string Help, string? IconPrefix = null, bool AcceptsKey = false);
+    string? IconPrefix = null, bool AcceptsKey = false);
 
 internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null,
     bool ShowInWidget = true);
@@ -27,7 +28,9 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
     private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id is "claude" or "opencode" ? 5 : 1);
     private TimeSpan? _interval;
     public string DisplayName => Reading.IsDemo ? $"{Definition.Name} (demo)" : Definition.Name;
-    public string Status => Reading.Error ?? (Reading.IsDemo ? "Datos de demo" : UpdatedAt is null ? "Sin consultar" : "Conectado");
+    public string Status => ConnectionStatus(Reading, UpdatedAt is not null);
+    public static string ConnectionStatus(ProviderReading reading, bool read) =>
+        reading.Error is null && (read || reading.IsDemo) ? "Conectado" : "No conectado";
     public bool ShouldRead(DateTimeOffset now, bool manual) => Preference.Enabled && Queries.CanRead(now) && (manual || now >= DueAt);
 
     public void ScheduleNext(ProviderReading reading, DateTimeOffset startedAt, DateTimeOffset completedAt)
@@ -67,6 +70,7 @@ internal sealed class ProviderPreference
 {
     public string Id { get; set; } = "";
     public bool Enabled { get; set; }
+    public bool AlertsEnabled { get; set; } = true;
     public string? ProtectedKey { get; set; }
 
     public string ReadKey() => string.IsNullOrEmpty(ProtectedKey) ? "" : Encoding.UTF8.GetString(
@@ -81,16 +85,11 @@ internal enum WidgetLayout { SingleRow, TwoRows }
 internal sealed record AlertRule(string ProviderId, string Label, bool Enabled, int Percent);
 
 internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool? DarkMode = null,
-    WidgetLayout Layout = WidgetLayout.SingleRow, bool? AlertsEnabled = null, int? AlertPercent = null,
-    int? AlertSeconds = null, bool? AlertPauseOnHover = null, List<AlertRule>? AlertRules = null)
+    WidgetLayout Layout = WidgetLayout.SingleRow, List<AlertRule>? AlertRules = null)
 {
-    public bool EffectiveAlertsEnabled => AlertsEnabled ?? true;
-    public int EffectiveAlertPercent => Math.Clamp(AlertPercent ?? 80, 1, 100);
-    public int EffectiveAlertSeconds => Math.Clamp(AlertSeconds ?? 30, 0, 86_400);
-    public bool EffectiveAlertPauseOnHover => AlertPauseOnHover ?? true;
-    public IReadOnlyList<AlertRule> EffectiveAlertRules => AlertRules is null
-        ? AlertRuleCatalog.Defaults(Providers, EffectiveAlertPercent)
-        : AlertRuleCatalog.Normalize(AlertRules);
+    [JsonIgnore]
+    public IReadOnlyList<AlertRule> EffectiveAlertRules =>
+        AlertRuleCatalog.WithDefaults(AlertRules ?? [], Providers);
 }
 
 internal static class ProviderSettings
@@ -107,7 +106,17 @@ internal static class ProviderSettings
         if (root.ValueKind == JsonValueKind.Array)
             return new(Normalize(root.Deserialize<List<ProviderPreference>>()!));
         var settings = root.Deserialize<TrayPreferences>() ?? throw new JsonException("Configuración vacía.");
-        return settings with { Providers = Normalize(settings.Providers ?? []) };
+        var providers = Normalize(settings.Providers ?? []);
+        if (root.TryGetProperty("AlertsEnabled", out var enabled) && enabled.ValueKind == JsonValueKind.False)
+            foreach (var provider in providers)
+                provider.AlertsEnabled = false;
+        var rules = settings.AlertRules;
+        if (rules is null && root.TryGetProperty("AlertPercent", out var percent)
+            && percent.ValueKind == JsonValueKind.Number && percent.TryGetInt32(out int threshold))
+            rules = AlertRuleCatalog.Defaults(providers, threshold);
+        else if (rules is not null)
+            rules = AlertRuleCatalog.Normalize(rules);
+        return settings with { Providers = providers, AlertRules = rules };
     }
 
     internal static List<ProviderPreference> Normalize(IEnumerable<ProviderPreference> saved)
@@ -135,10 +144,10 @@ internal static class ProviderSettings
 internal static class Providers
 {
     public static readonly ProviderDefinition[] All = [
-        new("claude", "Claude", "Cl", false, "Usa la sesión de Claude Code. Inicia sesión con claude auth login.", "claude"),
-        new("codex", "Codex", "Cx", false, "Usa la sesión de ChatGPT de Codex Desktop o CLI.", "codex"),
-        new("gemini", "Gemini", "Gm", false, "Usa la sesión de Antigravity CLI (agy). Inicia sesión una vez abriendo agy; después se consulta solo, sin gastar cuota.", "gemini"),
-        new("opencode", "OpenCode Go", "Go", false, "Opcional: usa tu API key de OpenCode Go si la tienes. Sin clave consulta la sesión local de OpenCode en WSL. Muestra sesión, semanal y mensual.", "opencode", AcceptsKey: true)
+        new("claude", "Claude", "Cl", false, "claude"),
+        new("codex", "Codex", "Cx", false, "codex"),
+        new("gemini", "Gemini", "Gm", false, "gemini"),
+        new("opencode", "OpenCode Go", "Go", false, "opencode", AcceptsKey: true)
     ];
 
     // OpenCode Go no deja una credencial legible en Windows y el plan Go no siempre ofrece una API

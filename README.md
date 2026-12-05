@@ -17,9 +17,9 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
 - **Doble clic** o enlace **Actualizar** del panel: refresca al momento.
 - **Clic derecho:** actualizar, configuración y salir.
 - **Aviso de límite:** cuando el uso de un proveedor alcanza un límite configurado
-  (por defecto, semanal/mensual al 80 %), aparece un aviso junto a la barra de tareas.
-  Se cierra con la **✕**, se puede cerrar solo tras unos segundos/minutos o permanecer
-  hasta cerrarlo, se repite tras el reinicio de cada límite y al hacer clic abre el panel de uso.
+  (por defecto, semanal/mensual al 90 %), aparece un aviso junto a la barra de tareas.
+  Se cierra con la **✕** o después de 30 segundos, con el temporizador en pausa mientras
+  el cursor esté encima. Se repite tras el reinicio de cada límite y al hacer clic abre el panel de uso.
 - Se oculta con aplicaciones a pantalla completa y si la barra está autooculta.
 
 ## De dónde salen los datos
@@ -35,10 +35,9 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
   por su duración (5 horas y 7 días), incluso si el servidor devuelve solo una de ellas.
   El panel indica cuándo se consultó cada proveedor, no la última vez que lo usaste.
 - **OpenCode Go:** `GET /api/experimental/usage/limits` de la API local de OpenCode, ejecutada a
-  través de WSL (`wsl.exe -d Ubuntu -- .../opencode api GET ...`). No necesita API key: OpenCode
-  resuelve y refresca el token OAuth por su cuenta y el tray no lee ni guarda credenciales.
-  Si prefieres usar una API key de Go, puedes pegarla en la configuración y se usará el endpoint
-  oficial (`https://opencode.ai/inference/go/v1/usage`); sin clave se consulta la sesión local.
+  través de WSL (`wsl.exe -d Ubuntu -- .../opencode api GET ...`). OpenCode resuelve y refresca el
+  token OAuth por su cuenta. Si ya hay una clave de Go guardada, se conserva y se sigue usando
+  el endpoint oficial (`https://opencode.ai/inference/go/v1/usage`).
   Muestra las ventanas de 5 horas, semanal y mensual tanto en el widget como en el panel.
   Requiere WSL en marcha con OpenCode instalado y sesión iniciada.
   [Documentación del endpoint](https://opencode.ai/docs/console/go/#usage).
@@ -48,26 +47,33 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
 
 ## Elegir y conectar proveedores
 
-Abre **Configuración… → Proveedores**. Marca los servicios que quieras mostrar y usa **Subir / Bajar**
-para cambiar el orden. Selecciona un proveedor y pulsa **Comprobar conexión**.
-**Guardar** aplica los cambios; **Cancelar** los descarta. OpenCode Go admite una API key opcional;
-el resto de proveedores usan su sesión local.
+Abre **Configuración… → Proveedores**. Marca los servicios que quieras mostrar y usa
+**Subir / Bajar** para cambiar el orden. La columna **Estado** indica si cada proveedor está
+**Conectado** o **No conectado**. Selecciona un proveedor y usa el enlace **Comprobar conexión**:
+a su derecha aparece **Conectado** o **No conectado** con el motivo del error.
+**Guardar** aplica los cambios y **Cancelar** los descarta.
+
+Debajo de la lista, en **Avisos de \<proveedor\>**, activa **Recibir avisos** para el proveedor
+seleccionado y elige qué límites avisan. Claude, Codex y Gemini
+ofrecen **Sesión** y **Semanal**. OpenCode Go también ofrece **Mensual**. Los avisos de Gemini
+corresponden a las cuotas de sus propios modelos. Cada límite tiene un umbral del 1 al 100 %,
+con un 90 % inicial. Todos los límites empiezan activos.
+La columna **Avisos** resume los límites activos, por ejemplo, **S 90% · W 90% · M 90%**.
+Las compilaciones Debug incluyen **Probar aviso** para el proveedor seleccionado.
 
 En **Apariencia** puedes elegir un tema claro, oscuro o el predeterminado de Windows para el widget
 y el panel de uso. En **Distribución del widget** puedes elegir **Una fila** (predeterminada) o
 **Dos filas**, como en la versión 1.1.0. En dos filas, los proveedores se colocan de arriba
-abajo en cada columna. En **Avisos** puedes activar o desactivar los avisos, elegir el proveedor y
-configurar cada límite (**Sesión**, **Semanal**, **Mensual**) con su propio umbral. También puedes
-decidir si se cierran solos (en segundos o minutos) o permanecen hasta pulsar **✕**, pausar el cierre
-mientras el cursor esté encima y probar el aviso del proveedor seleccionado con **Probar aviso**.
+abajo en cada columna.
 En **Otras opciones** puedes cambiar si la aplicación arranca al iniciar sesión en Windows.
 
 El widget muestra cada servicio con su logo y sus métricas. El panel de detalle tiene
 desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedores, queda un icono
 en la bandeja; su menú y el doble clic permiten volver a abrir la configuración.
 
-Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json`. La aplicación no guarda
-ninguna credencial: usa las sesiones que ya tienen iniciadas Claude Code, Codex, Antigravity y OpenCode.
+Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json`. La aplicación usa las
+sesiones iniciadas en Claude Code, Codex, Antigravity y OpenCode, y conserva las claves de Go ya
+guardadas y cifradas.
 
 Solo se consultan los proveedores activados. Claude y OpenCode Go se consultan cada 5 minutos y los
 demás cada minuto. Los errores aumentan la espera hasta 15 minutos. Si falla una consulta, se conserva el último dato válido en gris y el panel
@@ -93,7 +99,7 @@ Para ver una muestra del aviso de límite sin esperar a que OpenCode Go llegue a
 ```
 
 También se puede probar desde el código con `dotnet run --project . -- --demo-alert`. El aviso se
-cierra con la **✕**, al hacer clic en él o solo después de 30 segundos.
+cierra con la **✕** o después de 30 segundos, con pausa mientras el cursor esté encima.
 
 ## Instalación
 
@@ -138,7 +144,7 @@ El ejecutable queda en `bin\Release\net10.0-windows\win-x64\publish\UsageTray.ex
 ## Comprobaciones
 
 ```powershell
-dotnet run --project tests/CodexUsageSource.Tests.csproj
+dotnet run --project tests/CodexUsageSource.Tests.csproj -c Release
 # Consulta real de los límites con la sesión local de Codex:
 dotnet run --project tests/CodexUsageSource.Tests.csproj -- --live
 # Renderizar las ventanas con datos de ejemplo y comprobar la edición de preferencias:
@@ -146,5 +152,5 @@ dotnet run --project tests/CodexUsageSource.Tests.csproj -- --preview artifacts/
 ```
 
 Las pruebas cubren el protocolo de Codex, los formatos de Go y Gemini, respuestas HTTP de error,
-`Retry-After`, persistencia, orden, proveedores ocultos y cifrado de credenciales. No necesitan claves
-reales; `--live` consulta solo Codex.
+`Retry-After`, persistencia, reglas de avisos, orden, proveedores ocultos y cifrado de credenciales.
+No necesitan claves reales. La opción `--live` consulta solo Codex.

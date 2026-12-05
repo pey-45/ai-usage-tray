@@ -15,7 +15,6 @@
     <Compile Include="..\Providers.cs" Link="Providers.cs" />
     <Compile Include="..\UsageAlerts.cs" Link="UsageAlerts.cs" />
     <Compile Include="..\UsageAlertForm.cs" Link="UsageAlertForm.cs" />
-    <Compile Include="..\AlertProviderForm.cs" Link="AlertProviderForm.cs" />
     <Compile Include="..\ConfigurationForm.cs" Link="ConfigurationForm.cs" />
     <Compile Include="..\ProviderPanel.cs" Link="ProviderPanel.cs" />
     <Compile Include="..\ProviderScrollPanel.cs" Link="ProviderScrollPanel.cs" />

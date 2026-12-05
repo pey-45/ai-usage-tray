@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace UsageTray;
@@ -8,11 +9,11 @@ internal sealed class UsageAlertForm : Form
     private const int WsExNoActivate = 0x08000000;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwcpRound = 2;
+    private const int AutoCloseMilliseconds = 30_000;
     private readonly Rectangle _anchor;
     private readonly Action? _open;
     private readonly System.Windows.Forms.Timer _timer = new();
-    private readonly int _autoCloseSeconds;
-    private readonly bool _pauseOnHover;
+    private readonly Stopwatch _timeOutsideHover = new();
     private readonly Font _bodyFont = new("Segoe UI", 9f);
     private readonly Font _titleFont = new("Segoe UI", 10.5f, FontStyle.Bold);
     private readonly Font _providerFont = new("Segoe UI", 9f, FontStyle.Bold);
@@ -30,16 +31,11 @@ internal sealed class UsageAlertForm : Form
     };
     private Color _borderColor;
     private bool _opened;
-    private int _hoverDepth;
 
-    public UsageAlertForm(IReadOnlyList<UsageAlertNotice> notices, Rectangle anchor, bool dark, Action? open,
-        int autoCloseSeconds = 30, bool pauseOnHover = true)
+    public UsageAlertForm(IReadOnlyList<UsageAlertNotice> notices, Rectangle anchor, bool dark, Action? open)
     {
         _anchor = anchor;
         _open = open;
-        _autoCloseSeconds = Math.Clamp(autoCloseSeconds, 0, 86_400);
-        _pauseOnHover = pauseOnHover && _autoCloseSeconds > 0;
-        _timer.Interval = _autoCloseSeconds > 0 ? _autoCloseSeconds * 1000 : 30_000;
         SuspendLayout();
         Text = "";
         AccessibleName = "Aviso de límite de uso";
@@ -120,16 +116,15 @@ internal sealed class UsageAlertForm : Form
                 if (control != _close)
                     control.Click += (_, _) => OpenDetail();
         }
-        if (_pauseOnHover)
+        Shown += (_, _) =>
         {
-            MouseEnter += (_, _) => EnterHover();
-            MouseLeave += (_, _) => LeaveHover();
-            foreach (var control in Descendants(layout))
+            foreach (var control in Descendants(this).Prepend(this))
             {
-                control.MouseEnter += (_, _) => EnterHover();
-                control.MouseLeave += (_, _) => LeaveHover();
+                control.MouseEnter += UpdateCloseTimer;
+                control.MouseLeave += UpdateCloseTimer;
             }
-        }
+            UpdateCloseTimer(this, EventArgs.Empty);
+        };
         ResumeLayout(false);
     }
 
@@ -176,12 +171,6 @@ internal sealed class UsageAlertForm : Form
             Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - height)));
     }
 
-    protected override void OnShown(EventArgs e)
-    {
-        base.OnShown(e);
-        if (_autoCloseSeconds > 0) _timer.Start();
-    }
-
     protected override void OnPaint(PaintEventArgs e)
     {
         base.OnPaint(e);
@@ -214,16 +203,19 @@ internal sealed class UsageAlertForm : Form
         _close.MouseLeave += (_, _) => _close.ForeColor = dark ? Color.FromArgb(180, 180, 180) : Color.FromArgb(100, 100, 100);
     }
 
-    private void EnterHover()
+    private void UpdateCloseTimer(object? sender, EventArgs e)
     {
-        _hoverDepth++;
-        _timer.Stop();
-    }
-
-    private void LeaveHover()
-    {
-        _hoverDepth = Math.Max(0, _hoverDepth - 1);
-        if (_hoverDepth == 0 && _autoCloseSeconds > 0 && !_opened) _timer.Start();
+        if (Bounds.Contains(Cursor.Position))
+        {
+            _timeOutsideHover.Stop();
+            _timer.Stop();
+        }
+        else if (!_timeOutsideHover.IsRunning)
+        {
+            _timer.Interval = Math.Max(1, AutoCloseMilliseconds - (int)_timeOutsideHover.ElapsedMilliseconds);
+            _timeOutsideHover.Start();
+            _timer.Start();
+        }
     }
 
     private void OpenDetail()

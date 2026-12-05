@@ -13,7 +13,7 @@
 
 ## Avisos
 
-- [x] **Avisar al acercarse al límite semanal o mensual.** Cuando el uso alcanza el porcentaje configurado (80 % por defecto), aparece un aviso junto a la barra de tareas con las métricas afectadas y su reinicio. Se avisa una sola vez por cada límite hasta su reinicio. En la pestaña **Avisos** se elige el proveedor, se activan sus límites (Sesión, Semanal, Mensual) con umbral independiente y se ajustan la duración (segundos o minutos, o permanente hasta cerrar) y la pausa al pasar el cursor; también hay un botón para probar el aviso del proveedor seleccionado.
+- [x] **Avisar al acercarse a un límite de uso.** En **Proveedores**, cada servicio tiene su casilla **Recibir avisos** y un catálogo fijo de límites. **Semanal** y **Mensual** están activos por defecto donde corresponda, con un umbral del 90 %. **Sesión** se puede activar en cualquier proveedor. La columna **Avisos** resume los límites activos. Gemini solo avisa sobre las cuotas de sus propios modelos. El aviso aparece junto a la barra de tareas una vez por límite hasta su reinicio y se cierra a los 30 segundos, con pausa al pasar el cursor. En Debug se puede probar el aviso del proveedor seleccionado.
 
 ## Diseño y textos
 

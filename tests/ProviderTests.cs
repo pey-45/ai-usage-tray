@@ -49,39 +49,65 @@ internal static class ProviderTests
         string temporary = Path.Combine(Path.GetTempPath(), "UsageTray-test-" + Guid.NewGuid() + ".json");
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(preferences));
+            var oldProviders = preferences.Select(p => new { p.Id, p.Enabled, p.ProtectedKey }).ToArray();
+            File.WriteAllText(temporary, JsonSerializer.Serialize(oldProviders));
             var legacySettings = ProviderSettings.Load(temporary);
             Check(legacySettings.DarkMode is null && legacySettings.Layout == WidgetLayout.SingleRow
                 && legacySettings.Providers[0].Id == "opencode"
                 && legacySettings.Providers[0].ReadKey() == "test-secret-for-provider-tests", "Legacy settings migration");
-            Check(legacySettings.EffectiveAlertsEnabled && legacySettings.EffectiveAlertPercent == 80
-                && legacySettings.EffectiveAlertSeconds == 30 && legacySettings.EffectiveAlertPauseOnHover,
-                "Legacy settings must enable alerts at 80 % for 30 seconds and pause on hover");
+            Check(legacySettings.Providers.All(p => p.AlertsEnabled), "Missing alert preferences must default to enabled");
             var legacyRules = legacySettings.EffectiveAlertRules;
-            Check(legacyRules.Any(rule => rule.ProviderId == "opencode" && rule.Label == "Semanal" && rule.Enabled && rule.Percent == 80)
-                && legacyRules.Any(rule => rule.ProviderId == "opencode" && rule.Label == "Mensual" && rule.Enabled)
-                && legacyRules.Any(rule => rule.ProviderId == "claude" && rule.Label == "Sesión" && !rule.Enabled),
-                "Legacy settings must default to weekly/monthly alerts and keep session alerts disabled");
-            File.WriteAllText(temporary, JsonSerializer.Serialize(new { Providers = preferences, DarkMode = true }));
+            Check(legacyRules.Count == 9 && legacyRules.All(rule => rule.Percent == 90 && rule.Enabled),
+                "Legacy settings must default to every alert enabled at 90 %");
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new {
+                Providers = oldProviders.Take(1), DarkMode = true, AlertsEnabled = false, AlertPercent = 70,
+                AlertSeconds = 0, AlertPauseOnHover = false, UnknownSetting = true
+            }));
             Check(ProviderSettings.Load(temporary).Layout == WidgetLayout.SingleRow, "Existing settings must default to one row");
+            var migrated = ProviderSettings.Load(temporary);
+            Check(migrated.Providers.Count == Providers.All.Length && migrated.Providers.All(p => !p.AlertsEnabled),
+                "A disabled global alert setting must migrate to every provider, including newly added providers");
+            Check(migrated.EffectiveAlertRules.All(rule => rule.Percent == 70)
+                && migrated.EffectiveAlertRules.Contains(new AlertRule("opencode", "Mensual", true, 70)),
+                "The old global percentage must seed the migrated default rules");
+            ProviderSettings.Save(migrated, temporary);
+            Check(ProviderSettings.Load(temporary).EffectiveAlertRules.SequenceEqual(migrated.EffectiveAlertRules),
+                "Migrated thresholds must survive a save and reload");
             var explicitRules = new List<AlertRule> {
                 new("opencode", "Sesión", true, 75),
                 new("opencode", "Semanal", false, 85),
                 new("opencode", "Mensual", true, 90)
             };
-            ProviderSettings.Save(new TrayPreferences(preferences, true, WidgetLayout.TwoRows, false, 70, 0, false, explicitRules), temporary);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new {
+                Providers = oldProviders, AlertPercent = 70, AlertRules = explicitRules.Concat([
+                    new("gemini", "Gemini · Sesión", true, 80),
+                    new("gemini", "Gemini · Semanal", false, 77),
+                    new("gemini", "Claude y GPT · Semanal", true, 70)
+                ])
+            }));
+            var migratedGemini = ProviderSettings.Load(temporary);
+            Check(migratedGemini.EffectiveAlertRules.Take(5).SequenceEqual(explicitRules.Concat([
+                new("gemini", "Sesión", true, 80), new("gemini", "Semanal", false, 77)
+            ])), "Legacy Gemini labels must migrate without changing explicit thresholds or enabled states");
+            ProviderSettings.Save(migratedGemini, temporary);
+            Check(!File.ReadAllText(temporary).Contains("Gemini"), "Saved Gemini window labels must be short");
+            preferences[0].AlertsEnabled = false;
+            ProviderSettings.Save(new TrayPreferences(preferences, true, WidgetLayout.TwoRows, explicitRules), temporary);
             var disk = File.ReadAllText(temporary);
             Check(!disk.Contains("test-secret-for-provider-tests"), "Secret written in plaintext");
+            using var json = JsonDocument.Parse(disk);
+            Check(!json.RootElement.TryGetProperty("AlertsEnabled", out _) && !json.RootElement.TryGetProperty("AlertPercent", out _),
+                "Global alert settings must be removed from the saved JSON");
             var savedSettings = ProviderSettings.Load(temporary);
             Check(savedSettings.DarkMode == true, "Theme preference is not persisted");
             Check(savedSettings.Layout == WidgetLayout.TwoRows, "Widget layout preference is not persisted");
-            Check(!savedSettings.EffectiveAlertsEnabled && savedSettings.EffectiveAlertPercent == 70
-                && savedSettings.EffectiveAlertSeconds == 0 && !savedSettings.EffectiveAlertPauseOnHover,
-                "Alert preferences are not persisted");
-            Check(savedSettings.EffectiveAlertRules.Count == 3
-                && savedSettings.EffectiveAlertRules[0] == new AlertRule("opencode", "Sesión", true, 75)
-                && savedSettings.EffectiveAlertRules[2] == new AlertRule("opencode", "Mensual", true, 90),
+            Check(!savedSettings.Providers[0].AlertsEnabled && savedSettings.Providers.Skip(1).All(p => p.AlertsEnabled),
+                "Per-provider alert preferences are not persisted");
+            Check(savedSettings.EffectiveAlertRules.Take(3).SequenceEqual(explicitRules),
                 "Per-limit alert rules are not persisted");
+            Check(savedSettings.EffectiveAlertRules.Count == 9
+                && savedSettings.EffectiveAlertRules.Skip(3).All(rule => rule.Enabled && rule.Percent == 90),
+                "Providers without saved rules must get every window enabled at 90 %");
             var loaded = savedSettings.Providers;
             Check(loaded.All(p => !p.Enabled) && loaded[0].ReadKey() == "test-secret-for-provider-tests", "Persistence of zero visible providers or encrypted key");
             loaded[0].SetKey("");
@@ -106,13 +132,12 @@ internal static class ProviderTests
         Check(httpParsed.Metrics.Count == 3 && httpParsed.Metrics[0].Percent == 30 && httpParsed.Metrics[2].ResetAt is null,
             "HTTP OpenCode payload parsing");
 
-        Check(AlertRuleCatalog.IsAlertable("Sesión") && AlertRuleCatalog.IsAlertable("Semanal")
-            && AlertRuleCatalog.IsAlertable("Mensual") && AlertRuleCatalog.IsAlertable("Gemini · Semanal")
-            && !AlertRuleCatalog.IsAlertable("Presupuesto"),
-            "Session, weekly and monthly metrics must be configurable alert limits");
-        Check(AlertRuleCatalog.AvailableLabels(new ProviderState(definition, new() { Id = "opencode" }))
-                .SequenceEqual(["Sesión", "Semanal", "Mensual"]),
-            "OpenCode must expose its three configurable limits");
+        foreach (var provider in Providers.All)
+        {
+            string[] windows = provider.Id == "opencode" ? ["Sesión", "Semanal", "Mensual"] : ["Sesión", "Semanal"];
+            Check(AlertRuleCatalog.AvailableLabels(provider.Id).SequenceEqual(windows),
+                $"{provider.Name} must expose its fixed catalog of short window labels");
+        }
         var alertNow = new DateTimeOffset(2024, 12, 26, 12, 0, 0, TimeSpan.Zero);
         var weeklyReset = alertNow.AddDays(2);
         var alertState = new ProviderState(definition, new() { Id = "opencode", Enabled = true })
@@ -153,9 +178,38 @@ internal static class ProviderTests
         alertState.Reading = new([new("Semanal", "82%", 82, null)]);
         Check(alerts.Check([alertState], rules, alertNow).Count == 1 && alerts.Check([alertState], rules, alertNow).Count == 0,
             "Metrics without a reset date must still alert once per period");
-        alerts.Enabled = false;
+        alertState.Preference.AlertsEnabled = false;
         alertState.Reading = new([new("Mensual", "95%", 95, alertNow.AddDays(3))]);
-        Check(alerts.Check([alertState], rules, alertNow).Count == 0, "Disabled alerts must stay silent");
+        var codex = Providers.All.Single(provider => provider.Id == "codex");
+        var otherAlertState = new ProviderState(codex, new() { Id = codex.Id, Enabled = true })
+        {
+            Reading = new([new("Semanal", "95%", 95, weeklyReset)])
+        };
+        rules.Add(new(codex.Id, "Semanal", true, 80));
+        Check(alerts.Check([alertState, otherAlertState], rules, alertNow).Select(notice => notice.ProviderId)
+                .SequenceEqual([codex.Id]), "Only the provider with alerts enabled must notify");
+        alertState.Preference.AlertsEnabled = true;
+        Check(alerts.Check([alertState], rules, alertNow).Count == 1, "Disabling alerts must not consume the reset window");
+
+        var geminiAlerts = new UsageAlertTracker();
+        var gemini = Providers.All.Single(provider => provider.Id == "gemini");
+        var geminiState = new ProviderState(gemini, new() { Id = gemini.Id })
+        {
+            Reading = new([
+                new("Gemini · Sesión", "90%", 90, alertNow.AddHours(1)),
+                new("Gemini · Semanal", "99%", 99, weeklyReset, ShowInWidget: false),
+                new("Claude y GPT · Semanal", "100%", 100, weeklyReset),
+                new("Gemini · Mensual", "100%", 100)
+            ])
+        };
+        AlertRule[] geminiRules = [new("gemini", "Sesión", true, 90), new("gemini", "Semanal", true, 90),
+            new("gemini", "Mensual", true, 90)];
+        var geminiNotice = geminiAlerts.Check([geminiState], geminiRules, alertNow).Single();
+        Check(geminiNotice.Details.Count == 1 && geminiNotice.Details[0].StartsWith("Sesión 90%"),
+            "Gemini must use short window rules and ignore hidden, partner and unsupported metrics");
+        geminiState.Reading = new([new("Gemini · Semanal", "90%", 90, weeklyReset)]);
+        Check(geminiAlerts.Check([geminiState], geminiRules, alertNow).Single().Details.Single().StartsWith("Semanal 90%"),
+            "A visible Gemini weekly metric must match the weekly rule");
 
         var keyed = new ProviderPreference { Id = "opencode" };
         keyed.SetKey("test-secret-for-provider-tests");
@@ -279,7 +333,9 @@ internal static class ProviderTests
                     Error = "limitado hasta 14:30", RetryAt = DateTimeOffset.Now.AddMinutes(10)
                 };
                 states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
-                states.Single(s => s.Definition.Id == "opencode").Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(3)), new("Mensual", "50%", 50, DateTimeOffset.Now.AddDays(12))]);
+                var openCode = states.Single(s => s.Definition.Id == "opencode");
+                openCode.Preference.ProtectedKey = "opaque-saved-key";
+                openCode.Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(3)), new("Mensual", "50%", 50, DateTimeOffset.Now.AddDays(12))]);
                 using var form = new ConfigurationForm(states, null, WidgetLayout.SingleRow, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
@@ -338,62 +394,69 @@ internal static class ProviderTests
                     alertImage.Save(Path.Combine(directory, "alert.png"));
                 }
 
-                using (var ruleDialog = new AlertProviderForm(states,
-                    AlertRuleCatalog.Defaults(states.Select(state => state.Preference), 80), 80, "opencode")
-                    { Opacity = 0, ShowInTaskbar = false })
-                {
-                    ruleDialog.Show();
-                    Application.DoEvents();
-                    using var rulesImage = new Bitmap(ruleDialog.Width, ruleDialog.Height);
-                    ruleDialog.DrawToBitmap(rulesImage, new Rectangle(Point.Empty, rulesImage.Size));
-                    rulesImage.Save(Path.Combine(directory, "alert-provider.png"));
-                    var ruleControls = Descendants(ruleDialog).ToArray();
-                    ruleControls.OfType<CheckBox>().Single(c => c.Text == "Sesión").Checked = true;
-                    ruleControls.OfType<NumericUpDown>().Single(n => n.AccessibleName == "Umbral de Sesión").Value = 90;
-                    ruleControls.OfType<Button>().Single(b => b.Text == "Aceptar").PerformClick();
-                    Check(ruleDialog.Rules.Any(rule => rule.ProviderId == "opencode" && rule.Label == "Sesión"
-                        && rule.Enabled && rule.Percent == 90),
-                        "The provider alert dialog must save per-limit thresholds");
-                }
-
                 TrayPreferences? savedSettings = null;
                 bool? savedStartup = null;
-                int previewSeconds = -1;
-                bool previewPause = false;
+#if DEBUG
                 string? previewProvider = null;
                 IReadOnlyList<AlertRule> previewRules = [];
+#endif
+                states.Single(s => s.Definition.Id == "gemini").Reading = new([new("Gemini · Semanal", "4%", 4)]);
                 using var editor = new ConfigurationForm(states, null, WidgetLayout.TwoRows, true, (preferences, startup) => {
                     savedSettings = preferences;
                     savedStartup = startup;
-                }, previewAlert: (provider, rules, seconds, pause) => {
-                    previewProvider = provider.Definition.Id;
-                    previewRules = rules;
-                    previewSeconds = seconds;
-                    previewPause = pause;
-                }) { Opacity = 0, ShowInTaskbar = false };
+                }
+#if DEBUG
+                    , previewAlert: (provider, rules, _) => {
+                        previewProvider = provider.Definition.Id;
+                        previewRules = rules;
+                    }
+#endif
+                ) { Opacity = 0, ShowInTaskbar = false };
                 editor.Show();
                 Application.DoEvents();
                 var controls = Descendants(editor).ToArray();
-                var list = controls.OfType<ListView>().Single();
+                var tabs = controls.OfType<TabControl>().Single();
+                Check(tabs.TabPages.Cast<TabPage>().Select(tab => tab.Text)
+                    .SequenceEqual(["Proveedores", "Apariencia", "Otras opciones"]), "Configuration tab order");
+                var list = Descendants(tabs.TabPages[0]).OfType<ListView>().Single();
+                Check(list.CheckBoxes && list.FullRowSelect
+                    && list.Columns.Cast<ColumnHeader>().Select(column => column.Text).SequenceEqual(["Servicio", "Estado", "Avisos"])
+                    && list.Columns.Cast<ColumnHeader>().Sum(column => column.Width) == list.ClientSize.Width,
+                    "The provider list must have three columns that fit its width");
+                Check(!controls.OfType<TextBox>().Any(input => input.UseSystemPasswordChar)
+                    && !controls.OfType<Label>().Any(label => label.Text.Contains("API key") || label.Text.Contains("Las claves se guardan")),
+                    "Configuration must omit the API key field and its instructions");
+                var checkLink = controls.OfType<LinkLabel>().Single(link => link.Text == "Comprobar conexión");
+                var upButton = controls.OfType<Button>().Single(b => b.Text == "Subir");
+                Check(!controls.OfType<Button>().Any(b => b.Text == "Comprobar conexión")
+                    && checkLink.RectangleToScreen(checkLink.ClientRectangle).Top >= upButton.RectangleToScreen(upButton.ClientRectangle).Bottom,
+                    "The connection check must be a link below Subir / Bajar");
+                Check(!controls.OfType<Label>().Any(label => label.Text.StartsWith("Usa la sesión")),
+                    "Configuration must not describe how each provider connects");
+                Check(list.Items.Cast<ListViewItem>().All(item => item.SubItems[1].Text is "Conectado" or "No conectado"),
+                    "Provider status must be Conectado or No conectado");
                 var listedIds = list.Items.Cast<ListViewItem>().Select(i => ((ProviderPreference)i.Tag!).Id).ToArray();
                 Check(!listedIds.Contains("openrouter") && !listedIds.Contains("ollama")
                     && listedIds.Length == Providers.All.Length,
                     "Configuration must only list active providers");
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
-                var tabs = controls.OfType<TabControl>().Single();
+                var geminiItem = list.Items.Cast<ListViewItem>().Single(item => item.Text == "Gemini");
+                Check(geminiItem.SubItems[2].Text == "S 90% · W 90%", "Gemini must start with every window active at 90 %");
+                geminiItem.Selected = true;
+                Application.DoEvents();
+                var limits = Descendants(tabs.TabPages[0]).OfType<GroupBox>().Single();
+                var receive = Descendants(limits).OfType<CheckBox>().Single(check => check.Text == "Recibir avisos");
+                Check(limits.Text == "Avisos de Gemini"
+                    && Descendants(limits).OfType<CheckBox>().Where(check => check != receive).Select(check => check.Text)
+                        .SequenceEqual(["Sesión", "Semanal"])
+                    && Descendants(limits).OfType<CheckBox>().Single(check => check.Text == "Sesión") is { Enabled: true, Checked: true },
+                    "Gemini must offer both short window labels even when only weekly data is present");
                 tabs.SelectedIndex = 2;
                 Application.DoEvents();
                 using (var optionsImage = new Bitmap(editor.Width, editor.Height))
                 {
                     editor.DrawToBitmap(optionsImage, new Rectangle(Point.Empty, optionsImage.Size));
                     optionsImage.Save(Path.Combine(directory, "options.png"));
-                }
-                tabs.SelectedIndex = 3;
-                Application.DoEvents();
-                using (var alertsImage = new Bitmap(editor.Width, editor.Height))
-                {
-                    editor.DrawToBitmap(alertsImage, new Rectangle(Point.Empty, alertsImage.Size));
-                    alertsImage.Save(Path.Combine(directory, "alerts-tab.png"));
                 }
                 tabs.SelectedIndex = 1;
                 var theme = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Tema");
@@ -408,50 +471,85 @@ internal static class ProviderTests
                 tabs.SelectedIndex = 0;
                 foreach (ListViewItem item in list.Items) item.Selected = false;
                 int openCodeIndex = list.Items.Cast<ListViewItem>().ToList().FindIndex(i => ((ProviderPreference)i.Tag!).Id == "opencode");
-                list.Items[openCodeIndex].Selected = true;
+                var openCodeItem = list.Items[openCodeIndex];
+                openCodeItem.Selected = true;
                 Application.DoEvents();
-                controls.OfType<TextBox>().Single(t => t.UseSystemPasswordChar).Text = "ui-test-key";
                 controls.OfType<Button>().Single(b => b.Text == "Subir").PerformClick();
                 foreach (ListViewItem item in list.Items) item.Checked = false;
                 tabs.SelectedIndex = 2;
                 var startup = controls.OfType<CheckBox>().Single(c => c.Text == "Arrancar con Windows");
                 Check(startup.Checked, "Startup checkbox must reflect the current setting");
                 startup.Checked = false;
-                tabs.SelectedIndex = 3;
-                var alerts = controls.OfType<CheckBox>().Single(c => c.Text == "Mostrar avisos de límite");
-                var alertProvider = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Proveedor de avisos");
-                var autoClose = controls.OfType<CheckBox>().Single(c => c.Text == "Cerrar el aviso automáticamente");
-                var duration = controls.OfType<NumericUpDown>().Single(n => n.AccessibleName == "Duración del aviso");
-                var durationUnit = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Unidad de duración");
-                var pauseOnHover = controls.OfType<CheckBox>().Single(c => c.Text.Contains("Pausar el cierre"));
-                alertProvider.SelectedIndex = 3;
+                tabs.SelectedIndex = 0;
                 Application.DoEvents();
-                Check(alerts.Checked && autoClose.Checked
-                    && duration.Value == 30 && durationUnit.Text == "segundos" && pauseOnHover.Checked,
-                    "Alerts must default to auto-close after 30 seconds and pause on hover");
+                Check(list.Items[openCodeIndex - 1] == openCodeItem && openCodeItem.Selected && !openCodeItem.Checked
+                    && receive.Checked && openCodeItem.SubItems[2].Text == "S 90% · W 90% · M 90%",
+                    "Moving or hiding a provider must preserve its alert settings");
+                Check(limits.Text == "Avisos de OpenCode Go", "The selected provider must show its limits");
+                var limitChecks = Descendants(limits).OfType<CheckBox>().Where(check => check != receive).ToArray();
+                Check(limitChecks.Select(check => check.Text).SequenceEqual(["Sesión", "Semanal", "Mensual"]),
+                    "OpenCode must show all three alert rows");
+                var providerPage = tabs.TabPages[0];
+                Check(editor.Height == Screen.FromControl(editor).WorkingArea.Height
+                    || providerPage.RectangleToClient(limits.RectangleToScreen(limits.ClientRectangle)).Bottom <= providerPage.ClientSize.Height,
+                    "The initial window height must fit the provider alert editor when screen space allows");
+                var session = limitChecks.Single(check => check.Text == "Sesión");
+                var sessionPercent = Descendants(limits).OfType<NumericUpDown>()
+                    .Single(input => input.AccessibleName == "Umbral de Sesión");
+                Check(session.Checked && sessionPercent.Enabled && sessionPercent.Value == 90
+                    && sessionPercent.Minimum == 1 && sessionPercent.Maximum == 100,
+                    "Every limit must start active at the default threshold");
+                session.Checked = false;
+                Check(!sessionPercent.Enabled && sessionPercent.Value == 90 && openCodeItem.SubItems[2].Text == "W 90% · M 90%",
+                    "Inactive limits must keep their threshold and disable their inputs");
+                session.Checked = true;
+                Check(openCodeItem.SubItems[2].Text == "S 90% · W 90% · M 90%", "The summary must follow window order");
+                foreach (var check in limitChecks) check.Checked = false;
+                Check(openCodeItem.SubItems[2].Text == "—", "Missing active limit summary");
+                session.Checked = true;
+                sessionPercent.Value = 92;
+                Check(sessionPercent.Enabled && openCodeItem.SubItems[2].Text == "S 92%",
+                    "The summary must reflect each threshold edit");
+                using (var alertsImage = new Bitmap(editor.Width, editor.Height))
+                {
+                    editor.DrawToBitmap(alertsImage, new Rectangle(Point.Empty, alertsImage.Size));
+                    alertsImage.Save(Path.Combine(directory, "provider-alerts.png"));
+                }
+#if DEBUG
                 var previewButton = controls.OfType<Button>().Single(b => b.Text == "Probar aviso");
                 Check(previewButton.Enabled, "The alert preview must be available for the selected provider");
                 previewButton.PerformClick();
-                Check(previewSeconds == 30 && previewPause && previewProvider == "opencode"
-                    && previewRules.Any(rule => rule.ProviderId == "opencode" && rule.Label == "Semanal" && rule.Enabled),
-                    "Alert preview must use the selected provider, its rules, duration and pause");
-                autoClose.Checked = false;
-                previewButton.PerformClick();
-                Check(previewSeconds == 0, "Permanent alerts must preview with no automatic close");
-                alerts.Checked = false;
+                Check(previewProvider == "opencode" && previewRules.SequenceEqual([new AlertRule("opencode", "Sesión", true, 92)]),
+                    "Alert preview must use the selected provider and its current active rules");
+#else
+                Check(!controls.OfType<Button>().Any(b => b.Text == "Probar aviso"), "Release must omit the preview button");
+#endif
+                receive.Checked = false;
+                Check(openCodeItem.SubItems[2].Text == "—" && !session.Enabled && !sessionPercent.Enabled && receive.Enabled,
+                    "A disabled provider must disable the detail rows and summarize its state");
+                receive.Checked = true;
+                Check(session.Enabled && sessionPercent.Enabled && openCodeItem.SubItems[2].Text == "S 92%",
+                    "Re-enabling alerts must restore the selected limits and thresholds");
+                receive.Checked = false;
+                geminiItem.Selected = true;
+                openCodeItem.Selected = true;
+                Application.DoEvents();
+                Check(!receive.Checked
+                    && Descendants(limits).OfType<NumericUpDown>().Single(n => n.AccessibleName == "Umbral de Sesión").Value == 92,
+                    "Changing the selected provider must preserve edited thresholds");
                 controls.OfType<Button>().Single(b => b.Text == "Guardar").PerformClick();
                 var saved = savedSettings?.Providers;
                 Check(savedSettings?.DarkMode == true && savedStartup == false, "Configuration UI failed to save theme or startup");
                 Check(savedSettings?.Layout == WidgetLayout.SingleRow, "Configuration UI failed to save the selected layout");
-                Check(savedSettings?.AlertsEnabled == false && savedSettings?.EffectiveAlertSeconds == 0,
-                    "Configuration UI failed to save alert preferences");
-                Check(savedSettings?.EffectiveAlertPauseOnHover == true,
-                    "Configuration UI failed to keep the alert pause preference");
-                Check(savedSettings?.EffectiveAlertRules.Any(rule => rule.ProviderId == "opencode"
-                    && rule.Label == "Mensual" && rule.Enabled && rule.Percent == 80) == true,
-                    "Configuration UI failed to save the default per-limit rules");
+                Check(saved?.Single(p => p.Id == "opencode").AlertsEnabled == false
+                    && saved.Where(p => p.Id != "opencode").All(p => p.AlertsEnabled),
+                    "Configuration UI failed to save per-provider alert preferences");
+                Check(savedSettings?.EffectiveAlertRules.Contains(new AlertRule("opencode", "Sesión", true, 92)) == true
+                    && savedSettings.EffectiveAlertRules.Contains(new AlertRule("opencode", "Mensual", false, 90)),
+                    "Configuration UI failed to save edited limit rules");
                 Check(saved is not null && saved.All(p => !p.Enabled) && saved[openCodeIndex - 1].Id == "opencode"
-                    && saved[openCodeIndex - 1].ReadKey() == "ui-test-key", "Configuration UI failed to save key, order or hidden state");
+                    && saved[openCodeIndex - 1].ProtectedKey == "opaque-saved-key",
+                    "Configuration UI must preserve the saved key, provider order and hidden state");
             }
             catch (Exception error) { failure = error; }
         });

@@ -6,40 +6,33 @@ internal sealed record UsageAlertNotice(string ProviderId, string ProviderName, 
 
 internal static class AlertRuleCatalog
 {
-    public static bool IsAlertable(string label) =>
-        label.Contains("Sesión", StringComparison.OrdinalIgnoreCase)
-        || label.Contains("Semanal", StringComparison.OrdinalIgnoreCase)
-        || label.Contains("Mensual", StringComparison.OrdinalIgnoreCase);
+    public const int DefaultPercent = 90;
 
-    public static IReadOnlyList<string> DefaultLabels(string providerId) => providerId switch
+    public static IReadOnlyList<string> AvailableLabels(string providerId) => providerId switch
     {
-        "claude" => ["Sesión", "Semanal"],
-        "codex" => ["Sesión", "Semanal"],
-        "gemini" => ["Gemini · Sesión", "Gemini · Semanal"],
+        "claude" or "codex" or "gemini" => ["Sesión", "Semanal"],
         "opencode" => ["Sesión", "Semanal", "Mensual"],
         _ => []
     };
 
-    public static IReadOnlyList<string> AvailableLabels(ProviderState provider)
-    {
-        var labels = new List<string>();
-        foreach (var label in provider.Reading.Metrics.Where(metric => metric.ShowInWidget && IsAlertable(metric.Label))
-                     .Select(metric => metric.Label))
-            if (!labels.Contains(label))
-                labels.Add(label);
-        foreach (var label in DefaultLabels(provider.Definition.Id))
-            if (!labels.Contains(label))
-                labels.Add(label);
-        return labels.OrderBy(WindowOrder).ThenBy(label => label, StringComparer.CurrentCulture).ToArray();
-    }
+    public static string? MetricWindow(string providerId, UsageMetric metric) =>
+        metric.ShowInWidget ? NormalizeLabel(providerId, metric.Label) : null;
 
-    public static List<AlertRule> Defaults(IEnumerable<ProviderPreference> providers, int percent)
+    public static List<AlertRule> Defaults(IEnumerable<ProviderPreference> providers, int percent = DefaultPercent)
     {
         int threshold = Math.Clamp(percent, 1, 100);
-        return providers.SelectMany(provider => DefaultLabels(provider.Id).Select(label =>
-            new AlertRule(provider.Id, label,
-                label.Contains("Semanal", StringComparison.OrdinalIgnoreCase)
-                || label.Contains("Mensual", StringComparison.OrdinalIgnoreCase), threshold))).ToList();
+        return providers.SelectMany(provider => AvailableLabels(provider.Id).Select(label =>
+            new AlertRule(provider.Id, label, true, threshold))).ToList();
+    }
+
+    // Saved rules win; any provider/window pair without one (e.g. a provider added later) gets the default.
+    public static List<AlertRule> WithDefaults(IEnumerable<AlertRule> rules, IEnumerable<ProviderPreference> providers)
+    {
+        var result = Normalize(rules);
+        foreach (var rule in Defaults(providers))
+            if (!result.Any(item => item.ProviderId == rule.ProviderId && item.Label == rule.Label))
+                result.Add(rule);
+        return result;
     }
 
     public static List<AlertRule> Normalize(IEnumerable<AlertRule> rules)
@@ -47,10 +40,9 @@ internal static class AlertRuleCatalog
         var result = new List<AlertRule>();
         foreach (var rule in rules)
         {
-            if (rule is null || string.IsNullOrWhiteSpace(rule.Label) || !IsAlertable(rule.Label)
-                || !Providers.All.Any(provider => provider.Id == rule.ProviderId))
+            if (rule is null || NormalizeLabel(rule.ProviderId, rule.Label) is not { } label)
                 continue;
-            var normalized = rule with { Percent = Math.Clamp(rule.Percent, 1, 100) };
+            var normalized = rule with { Label = label, Percent = Math.Clamp(rule.Percent, 1, 100) };
             int existing = result.FindIndex(item =>
                 item.ProviderId == normalized.ProviderId && item.Label == normalized.Label);
             if (existing >= 0) result[existing] = normalized;
@@ -59,43 +51,46 @@ internal static class AlertRuleCatalog
         return result;
     }
 
-    private static int WindowOrder(string label) =>
-        label.Contains("Sesión", StringComparison.OrdinalIgnoreCase) ? 0
-        : label.Contains("Semanal", StringComparison.OrdinalIgnoreCase) ? 1
-        : label.Contains("Mensual", StringComparison.OrdinalIgnoreCase) ? 2 : 3;
+    private static string? NormalizeLabel(string providerId, string? label)
+    {
+        const string geminiPrefix = "Gemini · ";
+        if (providerId == "gemini" && label?.StartsWith(geminiPrefix, StringComparison.Ordinal) == true)
+            label = label[geminiPrefix.Length..];
+        return label is not null && AvailableLabels(providerId).Contains(label) ? label : null;
+    }
 }
 
 internal sealed class UsageAlertTracker
 {
     private readonly HashSet<string> _notified = [];
 
-    public bool Enabled { get; set; } = true;
-
     public IReadOnlyList<UsageAlertNotice> Check(IEnumerable<ProviderState> providers,
         IReadOnlyList<AlertRule> rules, DateTimeOffset now)
     {
-        if (!Enabled) return [];
         var normalized = AlertRuleCatalog.Normalize(rules);
         var notices = new List<UsageAlertNotice>();
         foreach (var provider in providers)
         {
-            if (provider.Reading.Error is not null || provider.Reading.IsDemo) continue;
+            if (!provider.Preference.AlertsEnabled || provider.Reading.Error is not null || provider.Reading.IsDemo)
+                continue;
             var providerRules = normalized.Where(rule => rule.ProviderId == provider.Definition.Id).ToArray();
             if (providerRules.Length == 0) continue;
             var details = new List<string>();
             foreach (var metric in provider.Reading.Metrics)
             {
-                var rule = providerRules.FirstOrDefault(item => item.Label == metric.Label);
+                var label = AlertRuleCatalog.MetricWindow(provider.Definition.Id, metric);
+                if (label is null) continue;
+                var rule = providerRules.FirstOrDefault(item => item.Label == label);
                 if (rule is not { Enabled: true } || metric.Percent is not { } percent || percent < rule.Percent)
                     continue;
                 string window = metric.ResetAt is { } reset
                     ? reset.UtcTicks.ToString(CultureInfo.InvariantCulture)
-                    : FallbackWindow(metric.Label, now);
-                string key = $"{provider.Definition.Id}|{metric.Label}|{window}|{rule.Percent}";
+                    : FallbackWindow(label, now);
+                string key = $"{provider.Definition.Id}|{label}|{window}|{rule.Percent}";
                 if (!_notified.Add(key)) continue;
                 details.Add(metric.ResetAt is { } resetAt
-                    ? $"{metric.Label} {metric.Text} · {ProviderPanel.FormatReset(resetAt, now)}"
-                    : $"{metric.Label} {metric.Text}");
+                    ? $"{label} {metric.Text} · {ProviderPanel.FormatReset(resetAt, now)}"
+                    : $"{label} {metric.Text}");
             }
             if (details.Count > 0)
                 notices.Add(new(provider.Definition.Id, provider.Definition.Name, details));
@@ -108,9 +103,9 @@ internal sealed class UsageAlertTracker
         // Sin fecha de reinicio, evita repetir el aviso en cada consulta y vuelve a avisar
         // cuando cambia el día, la semana o el mes.
         var local = now.ToLocalTime().DateTime;
-        if (label.Contains("Mensual", StringComparison.OrdinalIgnoreCase))
+        if (label == "Mensual")
             return "mes-" + local.ToString("yyyy-MM", CultureInfo.InvariantCulture);
-        if (label.Contains("Semanal", StringComparison.OrdinalIgnoreCase))
+        if (label == "Semanal")
             return $"semana-{ISOWeek.GetYear(local)}-{ISOWeek.GetWeekOfYear(local):00}";
         return "dia-" + local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     }
