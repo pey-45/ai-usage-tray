@@ -414,9 +414,12 @@ internal sealed class TrayApp : ApplicationContext
         private bool _needsBackground;
         private bool _hover;
         // Resaltado al pasar el ratón con fundido, como los iconos de la barra de tareas (0..1).
-        private const int HoverInMilliseconds = 100, HoverOutMilliseconds = 150;
+        // Medido sobre el resaltado de los iconos de la barra de Windows 11: fundido lineal de 83 ms en ambos sentidos
+        // (ControlFasterAnimationDuration de WinUI).
+        private const int HoverInMilliseconds = 83, HoverOutMilliseconds = 83;
         private double _hoverLevel;
-        private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 10 };
+        // Se avanza un paso por fotograma compuesto (DwmFlush), como Windows; un Timer de WinForms no baja de ~16 ms.
+        private bool _hoverAnimating;
         private readonly System.Diagnostics.Stopwatch _hoverClock = new();
         private long? _taskbarHiddenSince;
         private long? _fullscreenSince;
@@ -430,7 +433,6 @@ internal sealed class TrayApp : ApplicationContext
             ShowInTaskbar = false;
             TopMost = true;
             SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
-            _hoverTimer.Tick += (_, _) => StepHover();
             UpdateReading();
             _winEvent = OnWinEvent;
             _foregroundHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, _winEvent,
@@ -484,7 +486,6 @@ internal sealed class TrayApp : ApplicationContext
             if (hide)
             {
                 _hover = false;
-                _hoverTimer.Stop();
                 _hoverLevel = 0;
                 Hide();
                 return;
@@ -502,7 +503,8 @@ internal sealed class TrayApp : ApplicationContext
             bool needsBackground = dark != taskbarIsDark;
             int taskbarHeight = hasTaskbar ? taskbar.Bottom - taskbar.Top : ScalePixel(48);
             bool twoRows = _tray._widgetLayout == WidgetLayout.TwoRows;
-            int height = Math.Max(1, taskbarHeight - ScalePixel(twoRows ? 6 : 3));
+            // Mismo margen vertical que el resaltado de los iconos de la barra: 4 px lógicos arriba y abajo.
+            int height = Math.Max(1, taskbarHeight - 2 * ScalePixel(4));
             int rowsPerBlock = twoRows ? 2 : 1;
             bool layoutChanged = _layoutDpi != DeviceDpi || _layoutHeight != height || _rowsPerBlock != rowsPerBlock;
             if (layoutChanged)
@@ -659,19 +661,35 @@ internal sealed class TrayApp : ApplicationContext
                 Render();
                 return;
             }
-            if (!_hoverTimer.Enabled) { _hoverClock.Restart(); _hoverTimer.Start(); }
+            if (_hoverAnimating || !IsHandleCreated) return;
+            _hoverAnimating = true;
+            _hoverClock.Restart();
+            BeginInvoke(StepHover);
         }
 
         private void StepHover()
         {
+            // Oculto (pantalla completa, barra autoocultable): la cadena termina sola sin pintar.
+            if (IsDisposed || !Visible)
+            {
+                _hoverAnimating = false;
+                return;
+            }
             double elapsed = _hoverClock.Elapsed.TotalMilliseconds;
             _hoverClock.Restart();
             double target = _hover ? 1 : 0;
             _hoverLevel = _hover
                 ? Math.Min(1, _hoverLevel + elapsed / HoverInMilliseconds)
                 : Math.Max(0, _hoverLevel - elapsed / HoverOutMilliseconds);
-            if (_hoverLevel == target) _hoverTimer.Stop();
             Render();
+            if (_hoverLevel == target)
+            {
+                _hoverAnimating = false;
+                return;
+            }
+            // Espera al siguiente fotograma de DWM y encola el siguiente paso para seguir procesando mensajes.
+            DwmFlush();
+            if (!IsDisposed) BeginInvoke(StepHover);
         }
 
         private static int WidgetMetricCount(ProviderState provider) =>
@@ -744,43 +762,64 @@ internal sealed class TrayApp : ApplicationContext
                     alignment.LineAlignment = StringAlignment.Center;
                     graphics.Clear(Color.FromArgb(1, Color.Black));
                     graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                    if (_hoverLevel > 0 || _needsBackground)
+                    bool showBorder = _hover && !_needsBackground;
+                    if (_hoverLevel > 0 || showBorder || _needsBackground)
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
                         // Bordes alineados a píxel: sin esto el lado izquierdo y el inferior salen a media intensidad.
                         graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                        // Radio de 4 px como el resaltado de los iconos de la barra; el fondo forzado conserva el suyo.
-                        int diameter = Math.Max(1, Math.Min(ScalePixel(_needsBackground ? 12 : 8), Math.Min(size.Width, size.Height)));
-                        using var outline = new GraphicsPath();
-                        outline.AddArc(0, 0, diameter, diameter, 180, 90);
-                        outline.AddArc(size.Width - diameter, 0, diameter, diameter, 270, 90);
-                        outline.AddArc(size.Width - diameter, size.Height - diameter, diameter, diameter, 0, 90);
-                        outline.AddArc(0, size.Height - diameter, diameter, diameter, 90, 90);
-                        outline.CloseFigure();
-                        // Valores medidos sobre el resaltado real de Windows 11 en tema oscuro: relleno blanco ~6 %.
-                        var background = _needsBackground
-                            ? (_dark ? Color.FromArgb(32, 32, 32) : Color.WhiteSmoke)
-                            : (_dark ? Color.FromArgb((int)Math.Round(15 * _hoverLevel), Color.White)
-                                : Color.FromArgb((int)Math.Round(10 * _hoverLevel), Color.Black));
-                        using var fill = new SolidBrush(background);
-                        graphics.FillPath(fill, outline);
-                        if (!_needsBackground)
+                        // Radio de 5 px lógicos, medido sobre el resaltado de los iconos de la barra; sin redondear
+                        // al píxel para que a 125 % quede en 6,25 px como en Windows. El fondo forzado conserva el suyo.
+                        float diameter = Math.Max(1f, Math.Min((_needsBackground ? 12 : 10) * DeviceDpi / 96f, Math.Min(size.Width, size.Height)));
+                        if (_needsBackground)
                         {
-                            // Relieve: solo una línea de 1 px arriba (blanco ~5 % sobre el relleno) que sigue las
-                            // esquinas superiores y se desvanece al bajar por ellas. Ni lados ni parte inferior.
-                            float d = diameter - 1;
-                            using var edge = new GraphicsPath();
-                            edge.AddArc(0.5f, 0.5f, d, d, 180, 90);
-                            edge.AddArc(size.Width - 0.5f - d, 0.5f, d, d, 270, 90);
-                            // 26 compensa el suavizado de la línea: queda en ~51 sobre el relleno 41, como en Windows.
-                            int alpha = (int)Math.Round((_dark ? 26 : 60) * _hoverLevel);
-                            using var gradient = new LinearGradientBrush(new RectangleF(0, 0, size.Width, d / 2 + 1),
-                                Color.FromArgb(alpha, Color.White), Color.FromArgb(0, Color.White), LinearGradientMode.Vertical)
-                                { WrapMode = WrapMode.TileFlipXY };
-                            using var pen = new Pen(gradient, 1f);
-                            graphics.DrawPath(pen, edge);
+                            using var outline = RoundedPath(new RectangleF(0, 0, size.Width, size.Height), diameter);
+                            using var solid = new SolidBrush(_dark ? Color.FromArgb(32, 32, 32) : Color.WhiteSmoke);
+                            graphics.FillPath(solid, outline);
+                        }
+                        else
+                        {
+                            // Como el resaltado de los iconos de Windows 11 (medido fotograma a fotograma en tema
+                            // oscuro): un contorno de 1 px que aparece y desaparece de golpe con el cursor, y un relleno
+                            // interior que se funde. Contorno del mismo tono que el relleno final (blanco ~6 %) salvo la
+                            // línea superior, más clara (~10 %), que pasa al tono de los lados al bajar por las esquinas.
+                            var inner = new RectangleF(1, 1, size.Width - 2, size.Height - 2);
+                            Color side = _dark ? Color.FromArgb(15, Color.White) : Color.FromArgb(10, Color.Black);
+                            if (showBorder)
+                            {
+                                using var ring = RoundedPath(new RectangleF(0, 0, size.Width, size.Height), diameter);
+                                using (var hole = RoundedPath(inner, Math.Max(1f, diameter - 2)))
+                                    ring.AddPath(hole, false);
+                                ring.FillMode = FillMode.Alternate;
+                                using var ringBrush = new LinearGradientBrush(new RectangleF(0, 0, 1, size.Height),
+                                    side, side, LinearGradientMode.Vertical);
+                                ringBrush.InterpolationColors = new ColorBlend
+                                {
+                                    Colors = [_dark ? Color.FromArgb(26, Color.White) : Color.FromArgb(60, Color.White),
+                                        _dark ? Color.FromArgb(26, Color.White) : Color.FromArgb(60, Color.White), side, side],
+                                    Positions = [0f, 1f / size.Height, Math.Min(0.99f, diameter / 2 / size.Height), 1f],
+                                };
+                                graphics.FillPath(ringBrush, ring);
+                            }
+                            if (_hoverLevel > 0)
+                            {
+                                using var interior = RoundedPath(inner, Math.Max(1f, diameter - 2));
+                                using var fill = new SolidBrush(Color.FromArgb((int)Math.Round(side.A * _hoverLevel), side));
+                                graphics.FillPath(fill, interior);
+                            }
                         }
                         graphics.PixelOffsetMode = PixelOffsetMode.Default;
+
+                        static GraphicsPath RoundedPath(RectangleF r, float d)
+                        {
+                            var path = new GraphicsPath();
+                            path.AddArc(r.X, r.Y, d, d, 180, 90);
+                            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                            path.CloseFigure();
+                            return path;
+                        }
                     }
 
                     var providers = _tray.VisibleProviders;
@@ -896,7 +935,6 @@ internal sealed class TrayApp : ApplicationContext
                     UnhookWinEvent(_foregroundHook);
                 if (_reorderHook != 0)
                     UnhookWinEvent(_reorderHook);
-                _hoverTimer.Dispose();
                 _numberFont?.Dispose();
                 _tagFont?.Dispose();
                 foreach (var logo in _logos.Values) logo.Dispose();
@@ -1054,6 +1092,9 @@ internal sealed class TrayApp : ApplicationContext
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool UpdateLayeredWindow(nint window, nint destinationDc, in Point destination,
             in Size size, nint sourceDc, in Point source, uint colorKey, in BlendFunction blend, uint flags);
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmFlush();
 
         [DllImport("gdi32.dll")]
         private static extern nint CreateCompatibleDC(nint dc);
