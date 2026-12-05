@@ -1,25 +1,28 @@
 # Pendientes de AI Usage Tray
 
-## Estabilidad del widget y del panel
+## Funcionalidad
 
-- [x] **Estabilizar el widget en la barra de tareas.** El widget se asocia como ventana propiedad de `Shell_TrayWnd` mediante `GWLP_HWNDPARENT` (recreándose si `explorer.exe` se reinicia), se excluyen los paneles emergentes del shell de Windows 11 24H2+ (`ControlCenterWindow` / `ShellHost`, etc.) de la detección de pantalla completa y la ocultación exige 500 ms continuos. Compilación y pruebas correctas, validado en uso real.
-- [x] **Evitar que el panel de uso parpadee.** Al abrirlo con un clic, a veces aparece y desaparece aproximadamente cada segundo. Debe permanecer visible y actualizar sus datos sin cerrarse ni volver a abrirse.
-- [x] **Eliminar el aviso emergente al pasar el cursor por el widget.** El aviso ocupa demasiado espacio e interfiere con el uso de la barra de tareas. El detalle se consulta al abrir el panel.
+- **Arreglar «Comprobar conexión» con Antigravity.** Con el proveedor `agy` se queda indefinidamente en «Comprobando» y nunca muestra el resultado.
+- **Garantizar que ningún proceso interrumpe al usuario.** Verificar que ninguno de los procesos que la app invoca o crea (`claude`, `codex app-server`, `agy`, `wsl` y sus hijos, incluidos auto-updaters) abre ventanas, consolas ni roba el foco en situaciones normales. Ejemplo: jugando a pantalla completa no debe aparecer una terminal que saque al escritorio. Revisar `SilentProcessJob.ConfigureHidden` y cada `ProcessStartInfo`, y probarlo con un juego o vídeo a pantalla completa.
+- **Internacionalizar la interfaz.** Como mínimo, español e inglés, según el idioma de Windows. Incluye widget, panel, Configuración, menú, notificaciones, mensajes de error y formato de fechas de reinicio.
+- **Retirar el soporte de API key de OpenCode Go.** El campo para introducirla desapareció en `5ee2351`, así que solo funciona una clave guardada antes. Eliminar `AcceptsKey`, `SetKey`, `ReadKey`, `ProtectedKey`, DPAPI y `ReadOpenCodeHttpAsync` (con su `catch` duplicado), y quedarse solo con la consulta local por WSL. Ajustar el texto de ayuda y las pruebas que preparan claves cifradas.
 
-## Proveedores
+## Simplificación del código (KISS / YAGNI)
 
-- [x] **Mostrar el límite mensual de OpenCode Go también en el widget.** Debe aparecer junto a los indicadores de sesión y semanal, con su detalle en el panel de uso.
-- [x] **Retirar temporalmente Ollama Cloud y OpenRouter.** Ocultarlos en el widget, el panel y Configuración, y dejar de consultarlos mientras se revisa su integración.
+Cambios pequeños, sin alterar el comportamiento visible ni añadir abstracciones. Ordenados por ahorro.
 
-## Avisos
-
-- [x] **Avisar al acercarse a un límite de uso.** En **Proveedores**, cada servicio tiene su casilla **Recibir avisos** y un catálogo fijo de límites. **Semanal** y **Mensual** están activos por defecto donde corresponda, con un umbral del 90 %. **Sesión** se puede activar en cualquier proveedor. La columna **Avisos** resume los límites activos. Antigravity solo avisa sobre las cuotas de los modelos Gemini. El aviso se muestra como notificación nativa de Windows una vez por límite hasta su reinicio; al hacer clic abre el panel de uso. En Debug se puede probar el aviso del proveedor seleccionado.
-
-## Diseño y textos
-
-- [x] **Acercar los porcentajes al icono de su proveedor.** Reducir el espacio entre el icono y las cifras para que se lean como un grupo.
-- [x] **Simplificar los nombres de las métricas.** Usar «Sesión», «Semanal», «Mensual» y «Presupuesto» donde corresponda. Sustituir «5 horas» por «Sesión».
-- [x] **Simplificar las horas de reinicio.** Escribir «Reinicio» sin dos puntos. Si el reinicio es hoy, mostrar solo la hora. Si es mañana, añadir «mañana». Para fechas posteriores, mostrar el día de la semana abreviado y la fecha. Ejemplos: «Reinicio 21:10», «Reinicio mañana 13:30» y «Reinicio lun 30/12 23:59».
-- [x] **Ocultar los mensajes de seguimiento de consultas.** Quitar del panel la hora de la última actualización y los textos «Limitado hasta las…» y «Consultado a las…». Mantener el control interno de los intervalos de consulta.
-- [x] **Reforzar la jerarquía visual del panel.** Dar prioridad al nombre del proveedor y al valor de cada métrica. Usar tamaños, pesos y espacios consistentes para distinguirlos de las etiquetas y las horas de reinicio.
-- [x] **Quitar la barra de título del panel de uso.** Eliminar «Uso de IA» y el botón de cierre. El panel debe cerrarse al hacer clic fuera.
+- **Un único modelo de lectura.** Claude (`UsageSources.cs`) y Codex (`CodexUsageSource.cs`) deben devolver `ProviderReading` usando `Providers.Percentage` (hacerlo `internal`). Eliminar `UsageReading`, `UsageWindow` y `Providers.FromWindows`. Mantener el orden Sesión/Semanal, la última ventana de cada duración en Codex y los mensajes de error actuales.
+- **Matar procesos en un solo sitio.** El bloque `process.Kill(entireProcessTree: true)` con sus dos `catch` está repetido en `UsageSources.cs`, `Providers.cs`, `CodexUsageSource.cs` y `AntigravityUsageSource.cs`. Compartir solo eso en `SilentProcessJob.Kill(Process)`: cada fuente reacciona distinto al agotar el tiempo.
+- **Unificar el dibujo con sombra del widget.** `DrawNumber` y `DrawTag` en `Program.cs` duplican el código: una función local con fuente, rectángulo y alineación. Conservar el desplazamiento y el ancho extra de la etiqueta, y la opacidad durante el refresco.
+- **Simplificar el filtro de pantalla completa.** `IsShellOnlyClass` se comprueba dos veces. Los procesos del shell pasan a un `HashSet` con `StringComparer.OrdinalIgnoreCase`. `IsCaptureOverlay` debe seguir sin distinguir mayúsculas (un patrón `is` literal sí las distinguiría).
+- **Quitar `NeedsKey`.** Es `false` en todos los proveedores. `Initials` solo se quitaría si se acepta que, sin logo, no se dibuje nada.
+- **Unificar el cálculo de `Retry-After`.** Claude y OpenCode lo calculan casi igual (15 y 5 minutos por defecto). Ojo: Claude da prioridad al tiempo de espera y OpenCode a la fecha. Si se retira la API key de OpenCode, desaparece el duplicado.
+- **Quitar las etiquetas antiguas del widget.** «5 horas» y «Gemini · 5 horas» en `MetricTag` y sus dos aserciones en `tests/WidgetTests.cs`. «Gemini · Sesión» y «Gemini · Semanal» siguen en uso.
+- **Parámetros siempre iguales.** Fijar `claude.exe` en `CreateClaudeRefreshStartInfo`, quitar el `CancellationToken` que nadie pasa a `Providers.ReadAsync` y el segundo recorte del porcentaje en Antigravity.
+- **No normalizar los avisos en cada refresco.** `UsageAlertTracker.Check` debe usar las reglas efectivas que `TrayApp` ya calcula al cargar y guardar. Mantener la migración «Gemini · X», el recorte de umbrales y la precedencia de la última regla.
+- **P/Invoke duplicados.** `SetForegroundWindow`, `SetWindowPos`, `FindWindowEx`, `IsWindowVisible` y `DwmFlush` están declarados en el widget y en el panel: declararlos una sola vez.
+- **Dos trazados redondeados en el panel.** Reutilizar `FillRounded` para las barras y el fondo de los botones, conservando el píxel de diferencia en los bordes.
+- **Vista previa de avisos solo en Debug.** Compilar `_previewOpen` y su uso solo en Debug, manteniendo la salida temprana al pulsar una notificación con el diálogo abierto.
+- **`UsageAlertNotice.ProviderId` sobra.** Solo lo lee una prueba: comprobar por `ProviderName`.
+- **Redundancias menores.** Sobra el `catch` de `ObjectDisposedException` cuando ya se captura `InvalidOperationException`. La vista previa puede usar `Math.Clamp(actual, rule.Percent, 100)`. Una sola constante para el fundido de 83 ms. `now` obligatorio en `FormatReset`. Quitar `ShowItemToolTips`, que no se usa.
+- **Solo 64 bits (opcional).** Si se fija `x64` en el proyecto, quitar las ramas `nint.Size == 8` y los P/Invoke `SetWindowLongW`/`GetWindowLongW` (también en `tests/WidgetTests.cs`).
