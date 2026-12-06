@@ -35,10 +35,8 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
   El panel indica cuándo se consultó cada proveedor, no la última vez que lo usaste.
 - **OpenCode Go:** el CLI consulta `GET /api/experimental/usage/limits` con su sesión iniciada.
   El tray busca OpenCode primero en Windows (incluidas las instalaciones por npm) y, si no obtiene
-  los límites, lo intenta en Ubuntu de WSL. Si ya hay una clave de Go guardada, se sigue usando
-  el endpoint oficial (`https://opencode.ai/inference/go/v1/usage`).
+  los límites, lo intenta en Ubuntu de WSL.
   Muestra las ventanas de 5 horas, semanal y mensual tanto en el widget como en el panel.
-  [Documentación del endpoint](https://opencode.ai/docs/console/go/#usage).
 - **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
   No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
   Antigravity y OpenCode Go también incluyen sus logos para ambos temas.
@@ -70,8 +68,7 @@ desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedore
 en la bandeja; su menú y el doble clic permiten volver a abrir la configuración.
 
 Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json`. La aplicación usa las
-sesiones iniciadas en Claude Code, Codex, Antigravity y OpenCode, y conserva las claves de Go ya
-guardadas y cifradas.
+sesiones iniciadas en Claude Code, Codex, Antigravity y OpenCode.
 
 Solo se consultan los proveedores activados. Claude y OpenCode Go se consultan cada 5 minutos y los
 demás cada minuto. Los errores aumentan la espera hasta 15 minutos. Si falla una consulta, se conserva el último dato válido en gris y el panel
@@ -86,7 +83,7 @@ $env:AI_USAGE_TRAY_FAKE = '1'; dotnet run --project .
 ```
 
 Activa OpenCode Go en **Configuración… → Proveedores** para mostrar datos
-marcados como **demo**, sin clave ni peticiones a ese servicio. Claude y Codex siguen usando datos
+marcados como **demo**, sin consultar ese servicio. Claude y Codex siguen usando datos
 reales. Para volver al modo normal, cierra la aplicación y ejecuta `Remove-Item Env:AI_USAGE_TRAY_FAKE`
 en la misma sesión de PowerShell antes de volver a iniciarla.
 
@@ -149,6 +146,7 @@ dotnet run --project tests/CodexUsageSource.Tests.csproj -- --live
 dotnet run --project tests/CodexUsageSource.Tests.csproj -- --preview artifacts/ui-preview
 ```
 
-Las pruebas cubren el protocolo de Codex, los formatos de Go y Gemini, respuestas HTTP de error,
-`Retry-After`, persistencia, reglas de avisos, orden, proveedores ocultos y cifrado de credenciales.
+Las pruebas cubren el protocolo de Codex, los formatos de Go y Gemini, respuestas HTTP de error de
+Claude, `Retry-After`, persistencia, reglas de avisos, orden, proveedores ocultos y compatibilidad de
+las preferencias antiguas.
 No necesitan claves reales. La opción `--live` consulta solo Codex.

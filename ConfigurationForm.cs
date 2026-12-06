@@ -96,8 +96,7 @@ internal sealed class ConfigurationForm : Form
         foreach (var state in providers)
         {
             var preference = new ProviderPreference { Id = state.Preference.Id, Enabled = state.Preference.Enabled,
-                AlertsEnabled = state.Preference.AlertsEnabled,
-                ProtectedKey = state.Preference.ProtectedKey };
+                AlertsEnabled = state.Preference.AlertsEnabled };
             var item = _list.Items.Add(new ListViewItem(state.Definition.Name) { Checked = preference.Enabled, Tag = preference });
             item.SubItems.Add(state.Status);
             item.SubItems.Add("");
@@ -374,7 +373,7 @@ internal sealed class ConfigurationForm : Form
         ProviderReading reading;
         try
         {
-            reading = await provider.Queries.ReadAsync(provider.Definition, preference);
+            reading = await provider.Queries.ReadAsync(provider.Definition);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                           or System.ComponentModel.Win32Exception or OperationCanceledException)

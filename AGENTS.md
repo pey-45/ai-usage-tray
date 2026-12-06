@@ -22,7 +22,7 @@ Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de 
   distribución del widget e inicio con Windows.
 - `Providers.cs`: `ProviderDefinition`, `UsageMetric`, `ProviderReading`, `ProviderState`,
   `ProviderQueries` (evita consultas simultáneas, respeta `RetryAt`), preferencias y su persistencia
-  (`ProviderSettings`), enrutado `Providers.ReadAsync` y lectura de OpenCode Go (local por WSL o API key).
+  (`ProviderSettings`), enrutado `Providers.ReadAsync` y lectura de OpenCode Go (local en Windows o WSL).
 - `UsageSources.cs`: Claude (credenciales de `~/.claude`, renovación con `claude`, API de uso OAuth).
 - `CodexUsageSource.cs`: localiza Codex y lee los límites por JSON-RPC con `codex app-server`.
 - `AntigravityUsageSource.cs`: ejecuta `agy`, lee su JSON y produce métricas «Gemini · …».

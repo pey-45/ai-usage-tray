@@ -196,14 +196,10 @@ internal sealed class TrayApp : ApplicationContext
                 var previous = _providers;
                 _providers = saved.Providers.Select(preference => {
                     var old = previous.First(p => p.Definition.Id == preference.Id);
-                    // Keep in-flight results and rate-limit blocks when the account is unchanged.
-                    if (old.Preference.ProtectedKey == preference.ProtectedKey)
-                    {
-                        old.Preference.Enabled = preference.Enabled;
-                        old.Preference.AlertsEnabled = preference.AlertsEnabled;
-                        return old;
-                    }
-                    return new ProviderState(old.Definition, preference, old.Queries);
+                    // Keep in-flight results and rate-limit blocks.
+                    old.Preference.Enabled = preference.Enabled;
+                    old.Preference.AlertsEnabled = preference.AlertsEnabled;
+                    return old;
                 }).ToList();
                 UpdateDisplay();
                 _ = RefreshAllAsync();
@@ -252,7 +248,7 @@ internal sealed class TrayApp : ApplicationContext
             UpdateDisplay();
             await Task.WhenAll(due.Select(async provider => {
                 var startedAt = DateTimeOffset.Now;
-                var reading = await provider.Queries.ReadAsync(provider.Definition, provider.Preference);
+                var reading = await provider.Queries.ReadAsync(provider.Definition);
                 if (_closing) return;
                 provider.Reading = reading.Error is null ? reading : provider.Reading with { Error = reading.Error, RetryAt = reading.RetryAt };
                 if (reading.Error is null) provider.UpdatedAt = DateTimeOffset.Now;

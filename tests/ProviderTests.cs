@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Net;
 using System.Text.Json;
 using System.Windows.Forms;
 using UsageTray;
@@ -44,18 +43,24 @@ internal static class ProviderTests
         minuteProvider.ScheduleNext(new([]), started, started.AddSeconds(3));
         Check(minuteProvider.ShouldRead(started.AddMinutes(1), false), "A slow response must not skip the next minute");
         foreach (var p in preferences) p.Enabled = false;
-        preferences[0].SetKey("test-secret-for-provider-tests");
-        Check(preferences[0].ReadKey() == "test-secret-for-provider-tests", "DPAPI round trip");
         string temporary = Path.Combine(Path.GetTempPath(), "UsageTray-test-" + Guid.NewGuid() + ".json");
         try
         {
-            var oldProviders = preferences.Select(p => new { p.Id, p.Enabled, p.ProtectedKey }).ToArray();
+            var oldProviders = preferences.Select(p => new { p.Id, p.Enabled }).ToArray();
             File.WriteAllText(temporary, JsonSerializer.Serialize(oldProviders));
             var legacySettings = ProviderSettings.Load(temporary);
             Check(legacySettings.DarkMode is null && legacySettings.Layout == WidgetLayout.SingleRow
-                && legacySettings.Providers[0].Id == "opencode"
-                && legacySettings.Providers[0].ReadKey() == "test-secret-for-provider-tests", "Legacy settings migration");
+                && legacySettings.Providers[0].Id == "opencode", "Legacy settings migration");
             Check(legacySettings.Providers.All(p => p.AlertsEnabled), "Missing alert preferences must default to enabled");
+            File.WriteAllText(temporary, """
+            {"Providers":[{"Id":"opencode","Enabled":true,"AlertsEnabled":true,"ProtectedKey":"c2VjcmV0"}]}
+            """);
+            var legacyKey = ProviderSettings.Load(temporary);
+            Check(legacyKey.Providers.Single(p => p.Id == "opencode").Enabled,
+                "Settings saved with a retired credential field must still load");
+            ProviderSettings.Save(legacyKey, temporary);
+            Check(!File.ReadAllText(temporary).Contains("ProtectedKey"),
+                "Saved settings must not keep the retired credential field");
             var legacyRules = legacySettings.EffectiveAlertRules;
             Check(legacyRules.Count == 9 && legacyRules.All(rule => rule.Percent == 90 && rule.Enabled),
                 "Legacy settings must default to every alert enabled at 90 %");
@@ -94,7 +99,6 @@ internal static class ProviderTests
             preferences[0].AlertsEnabled = false;
             ProviderSettings.Save(new TrayPreferences(preferences, true, WidgetLayout.TwoRows, explicitRules), temporary);
             var disk = File.ReadAllText(temporary);
-            Check(!disk.Contains("test-secret-for-provider-tests"), "Secret written in plaintext");
             using var json = JsonDocument.Parse(disk);
             Check(!json.RootElement.TryGetProperty("AlertsEnabled", out _) && !json.RootElement.TryGetProperty("AlertPercent", out _),
                 "Global alert settings must be removed from the saved JSON");
@@ -109,9 +113,7 @@ internal static class ProviderTests
                 && savedSettings.EffectiveAlertRules.Skip(3).All(rule => rule.Enabled && rule.Percent == 90),
                 "Providers without saved rules must get every window enabled at 90 %");
             var loaded = savedSettings.Providers;
-            Check(loaded.All(p => !p.Enabled) && loaded[0].ReadKey() == "test-secret-for-provider-tests", "Persistence of zero visible providers or encrypted key");
-            loaded[0].SetKey("");
-            Check(loaded[0].ProtectedKey is null, "Removing a credential");
+            Check(loaded.All(p => !p.Enabled), "Persistence of zero visible providers");
             File.WriteAllText(temporary, "not json");
             bool failed = false;
             try { ProviderSettings.Load(temporary); } catch (JsonException) { failed = true; }
@@ -120,17 +122,7 @@ internal static class ProviderTests
         finally { File.Delete(temporary); }
 
         var definition = Providers.All.Single(p => p.Id == "opencode");
-        Check(!definition.NeedsKey && definition.AcceptsKey, "OpenCode Go must work without a key and accept an optional one");
         Check(Providers.ParseOpenCode(go.RootElement).Metrics[0].Text == "30%", "Local OpenCode payload parsing");
-
-        // La misma respuesta del endpoint oficial con API key debe parsearse igual.
-        using var goHttp = JsonDocument.Parse("""
-        {"usage":{"rolling":{"percent":30,"resetsAt":"2026-11-28T17:00:00Z"},
-        "weekly":{"percent":100,"resetsAt":"2026-12-01T00:00:00Z"},"monthly":{"percent":50,"resetsAt":null}}}
-        """);
-        var httpParsed = Providers.ParseOpenCode(goHttp.RootElement);
-        Check(httpParsed.Metrics.Count == 3 && httpParsed.Metrics[0].Percent == 30 && httpParsed.Metrics[2].ResetAt is null,
-            "HTTP OpenCode payload parsing");
 
         foreach (var provider in Providers.All)
         {
@@ -211,58 +203,12 @@ internal static class ProviderTests
         Check(geminiAlerts.Check([geminiState], geminiRules, alertNow).Single().Details.Single().StartsWith("Semanal 90%"),
             "A visible Gemini weekly metric must match the weekly rule");
 
-        var keyed = new ProviderPreference { Id = "opencode" };
-        keyed.SetKey("test-secret-for-provider-tests");
-        using var success = new HttpClient(new MockHandler(request => {
-            Check(request.RequestUri!.AbsoluteUri == "https://opencode.ai/inference/go/v1/usage", "Wrong API endpoint");
-            Check(request.Headers.Authorization?.Parameter == "test-secret-for-provider-tests", "Bearer token missing");
-            return new(HttpStatusCode.OK) { Content = new StringContent(goHttp.RootElement.GetRawText()) };
-        }));
-        Check((await Providers.ReadAsync(definition, keyed, success)).Metrics[0].Text == "30%", "API key integration");
-        using var unauthorized = new HttpClient(new MockHandler(_ => new HttpResponseMessage(HttpStatusCode.Unauthorized)));
-        Check((await Providers.ReadAsync(definition, keyed, unauthorized)).Error?.Contains("API key") == true,
-            "Invalid API key must be reported");
-
-        var damagedKey = new ProviderPreference { Id = "opencode", ProtectedKey = Convert.ToBase64String([1, 2, 3]) };
-        using var noRequests = new HttpClient(new MockHandler(_ => throw new Exception("A damaged key must not query")));
-        var damagedReading = await Providers.ReadAsync(definition, damagedKey, noRequests);
-        Check(damagedReading.Error == "Vuelve a introducir la API key en este usuario de Windows",
-            "An unreadable DPAPI key must point to the Windows user that saved it");
-
-        using var offline = new HttpClient(new MockHandler(_ => throw new HttpRequestException("sin red")));
-        var offlineReading = await Providers.ReadAsync(definition, keyed, offline);
-        Check(offlineReading.Error == "Error de conexión",
-            "Network failures must report the missing connection");
-
-        var retryAt = DateTimeOffset.Now.AddMinutes(10);
-        long requests = 0;
-        using var limited = new HttpClient(new MockHandler(_ => {
-            requests++;
-            var response = new HttpResponseMessage((HttpStatusCode)429);
-            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(retryAt);
-            return response;
-        }));
-        var queries = new ProviderQueries();
-        var limitedFirst = await queries.ReadAsync(definition, keyed, limited);
-        Check(limitedFirst.RetryAt is not null && limitedFirst.Error == "Consultas limitadas temporalmente",
-            "A 429 must report the temporary limit with its retry time");
-        var limitedAgain = await queries.ReadAsync(definition, keyed, limited);
-        Check(requests == 1 && limitedAgain.RetryAt == limitedFirst.RetryAt
-            && limitedAgain.Error is { } blockedError
-            && blockedError.StartsWith("OpenCode Go limitó las consultas hasta "),
-            "An existing block must not start a second query and must keep its retry time");
         var morning = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 26, 9, 0, 0)));
         Check(UsageError.RetryMoment(morning, morning).StartsWith("las 09:00"), "Same-day retries must show only the local time");
         Check(UsageError.RetryMoment(morning.AddDays(1), morning).StartsWith("mañana a las 09:00"),
             "Next-day retries must show mañana and the local time");
         Check(UsageError.RetryMoment(morning.AddDays(4), morning).Contains("el 30/12 a las 09:00"),
             "Later retries must show the date and the local time");
-
-        // Sin clave no debe salir a la red: se usa la sesión local de OpenCode en WSL.
-        var noKey = new ProviderPreference { Id = "opencode" };
-        using var unreachable = new HttpClient(new MockHandler(_ => throw new Exception("A missing key must use the local session")));
-        var localReading = await Providers.ReadAsync(definition, noKey, unreachable);
-        Check(localReading.Error is not null || localReading.Metrics.Count > 0, "Missing key must fall back to the local session");
 
         // OpenCode en WSL: bash sale con 127 cuando no encuentra el CLI en $HOME/.opencode/bin.
         Check(Providers.OpenCodeExitError("OpenCode en WSL", wsl: true, exitCode: 127) == "OpenCode no está instalado en WSL",
@@ -430,7 +376,7 @@ internal static class ProviderTests
         Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, localNow.Offset), localNow) == "Reinicio lun 30/12 23:59",
             "Later reset must show abbreviated weekday, date and time without colon or trailing dot");
 
-        Console.WriteLine("OK: Go/Gemini parsing, Antigravity auth wait and deadline, reset formatting, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
+        Console.WriteLine("OK: Go/Gemini parsing, Antigravity auth wait and deadline, reset formatting, backoff, settings and ordering.");
     }
 
     public static void Preview(string directory)
@@ -451,7 +397,6 @@ internal static class ProviderTests
                 };
                 states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
                 var openCode = states.Single(s => s.Definition.Id == "opencode");
-                openCode.Preference.ProtectedKey = "opaque-saved-key";
                 openCode.Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(3)), new("Mensual", "50%", 50, DateTimeOffset.Now.AddDays(12))]);
                 using var form = new ConfigurationForm(states, null, WidgetLayout.SingleRow, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
@@ -648,9 +593,6 @@ internal static class ProviderTests
                     && list.Columns.Cast<ColumnHeader>().Select(column => column.Text).SequenceEqual(["Servicio", "Estado", "Avisos"])
                     && list.Columns.Cast<ColumnHeader>().Sum(column => column.Width) == list.ClientSize.Width,
                     "The provider list must have three columns that fit its width");
-                Check(!controls.OfType<TextBox>().Any(input => input.UseSystemPasswordChar)
-                    && !controls.OfType<Label>().Any(label => label.Text.Contains("API key") || label.Text.Contains("Las claves se guardan")),
-                    "Configuration must omit the API key field and its instructions");
                 var checkLink = controls.OfType<LinkLabel>().Single(link => link.Text == "Comprobar conexión");
                 var upButton = controls.OfType<Button>().Single(b => b.Text == "Subir");
                 Check(!controls.OfType<Button>().Any(b => b.Text == "Comprobar conexión")
@@ -772,9 +714,8 @@ internal static class ProviderTests
                 Check(savedSettings?.EffectiveAlertRules.Contains(new AlertRule("opencode", "Sesión", true, 92)) == true
                     && savedSettings.EffectiveAlertRules.Contains(new AlertRule("opencode", "Mensual", false, 90)),
                     "Configuration UI failed to save edited limit rules");
-                Check(saved is not null && saved.All(p => !p.Enabled) && saved[openCodeIndex - 1].Id == "opencode"
-                    && saved[openCodeIndex - 1].ProtectedKey == "opaque-saved-key",
-                    "Configuration UI must preserve the saved key, provider order and hidden state");
+                Check(saved is not null && saved.All(p => !p.Enabled) && saved[openCodeIndex - 1].Id == "opencode",
+                    "Configuration UI must preserve provider order and hidden state");
             }
             catch (Exception error) { failure = error; }
         });
@@ -805,7 +746,6 @@ internal static class ProviderTests
     {
         const string variable = "AI_USAGE_TRAY_FAKE";
         var original = Environment.GetEnvironmentVariable(variable);
-        using var client = new HttpClient(new MockHandler(_ => throw new Exception("Demo must not send HTTP requests")));
         try
         {
             foreach (var id in new[] { "opencode" })
@@ -813,12 +753,12 @@ internal static class ProviderTests
                 var definition = Providers.All.Single(p => p.Id == id);
                 var preference = new ProviderPreference { Id = id };
                 Environment.SetEnvironmentVariable(variable, null);
-                var normal = await Providers.ReadAsync(definition, preference, client);
+                var normal = await Providers.ReadAsync(definition);
                 Check(!normal.IsDemo, $"{id}: demo must be off by default");
 
                 Environment.SetEnvironmentVariable(variable, "1");
                 var now = DateTimeOffset.UtcNow;
-                var demo = await Providers.ReadAsync(definition, preference, client);
+                var demo = await Providers.ReadAsync(definition);
                 Check(demo.IsDemo && demo.Error is null && demo.Metrics.Count > 1, $"{id}: missing demo metrics");
                 Check(demo.Metrics[0].Percent is >= 0 and <= 100 && demo.Metrics[0].ResetAt > now,
                     $"{id}: widget must show a demo percentage with a future reset");
@@ -826,11 +766,6 @@ internal static class ProviderTests
             }
         }
         finally { Environment.SetEnvironmentVariable(variable, original); }
-        Console.WriteLine("OK: demo opt-in, metrics, future resets and visibility without keys or HTTP requests.");
-    }
-
-    private sealed class MockHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
-    {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => Task.FromResult(handler(request));
+        Console.WriteLine("OK: demo opt-in, metrics, future resets and visibility.");
     }
 }

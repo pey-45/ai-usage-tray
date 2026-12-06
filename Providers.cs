@@ -1,17 +1,13 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace UsageTray;
 
 internal sealed record ProviderDefinition(string Id, string Name, string Initials, bool NeedsKey,
-    string? IconPrefix = null, bool AcceptsKey = false);
+    string? IconPrefix = null);
 
 internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null,
     bool ShowInWidget = true);
@@ -73,8 +69,7 @@ internal sealed class ProviderQueries
     public bool IsBlocked(DateTimeOffset now) => now < BlockedUntil;
     public bool CanRead(DateTimeOffset now) => !_inProgress && !IsBlocked(now);
 
-    public async Task<ProviderReading> ReadAsync(ProviderDefinition definition, ProviderPreference preference,
-        HttpClient? client = null)
+    public async Task<ProviderReading> ReadAsync(ProviderDefinition definition)
     {
         var now = DateTimeOffset.Now;
         if (IsBlocked(now))
@@ -84,7 +79,7 @@ internal sealed class ProviderQueries
         _inProgress = true;
         try
         {
-            var reading = await Providers.ReadAsync(definition, preference, client);
+            var reading = await Providers.ReadAsync(definition);
             if (reading.RetryAt is { } retryAt) BlockedUntil = retryAt;
             return reading;
         }
@@ -97,13 +92,6 @@ internal sealed class ProviderPreference
     public string Id { get; set; } = "";
     public bool Enabled { get; set; }
     public bool AlertsEnabled { get; set; } = true;
-    public string? ProtectedKey { get; set; }
-
-    public string ReadKey() => string.IsNullOrEmpty(ProtectedKey) ? "" : Encoding.UTF8.GetString(
-        ProtectedData.Unprotect(Convert.FromBase64String(ProtectedKey), null, DataProtectionScope.CurrentUser));
-
-    public void SetKey(string key) => ProtectedKey = string.IsNullOrWhiteSpace(key) ? null : Convert.ToBase64String(
-        ProtectedData.Protect(Encoding.UTF8.GetBytes(key.Trim()), null, DataProtectionScope.CurrentUser));
 }
 
 internal enum WidgetLayout { SingleRow, TwoRows }
@@ -173,19 +161,16 @@ internal static class Providers
         new("claude", "Claude", "Cl", false, "claude"),
         new("codex", "Codex", "Cx", false, "codex"),
         new("gemini", "Antigravity", "Ag", false, "antigravity"),
-        new("opencode", "OpenCode Go", "Go", false, "opencode", AcceptsKey: true)
+        new("opencode", "OpenCode Go", "Go", false, "opencode")
     ];
 
-    // Sin clave guardada, el CLI de OpenCode consulta los límites con su propia sesión.
+    // El CLI de OpenCode consulta los límites con su propia sesión.
     private const string OpenCodeDistribution = "Ubuntu";
     private const string OpenCodeUsageRoute = "/api/experimental/usage/limits";
     private const string OpenCodeNotInstalledWsl = "OpenCode no está instalado en WSL";
-    private const string OpenCodeUsageEndpoint = "https://opencode.ai/inference/go/v1/usage";
     private static readonly TimeSpan OpenCodeTimeout = TimeSpan.FromSeconds(30);
-    private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(15) };
 
-    public static async Task<ProviderReading> ReadAsync(ProviderDefinition definition, ProviderPreference preference,
-        HttpClient? client = null, CancellationToken cancellation = default)
+    public static async Task<ProviderReading> ReadAsync(ProviderDefinition definition)
     {
         try
         {
@@ -194,47 +179,12 @@ internal static class Providers
             if (definition.Id == "gemini") return await AntigravityUsageSource.ReadAsync();
             if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
                 && DemoReading(definition.Id, DateTimeOffset.UtcNow) is { } demo) return demo;
-            if (definition.Id == "opencode")
-            {
-                var key = preference.ReadKey();
-                return string.IsNullOrEmpty(key)
-                    ? await ReadOpenCodeLocalAsync()
-                    : await ReadOpenCodeHttpAsync(key, client, cancellation);
-            }
+            if (definition.Id == "opencode") return await ReadOpenCodeLocalAsync();
             throw new ArgumentException("Proveedor desconocido.");
         }
-        catch (CryptographicException) { return new([], "Vuelve a introducir la API key en este usuario de Windows"); }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
                                       or FormatException or ArgumentException or OverflowException)
         { return new([], "Respuesta del proveedor no reconocida"); }
-    }
-
-    private static async Task<ProviderReading> ReadOpenCodeHttpAsync(string key, HttpClient? client,
-        CancellationToken cancellation)
-    {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, OpenCodeUsageEndpoint);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
-            using var response = await (client ?? Client).SendAsync(request, cancellation);
-            if (response.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                var retry = response.Headers.RetryAfter;
-                var at = retry?.Date ?? DateTimeOffset.Now.Add(retry?.Delta ?? TimeSpan.FromMinutes(5));
-                return new([], "Consultas limitadas temporalmente", at);
-            }
-            if (response.StatusCode == HttpStatusCode.Unauthorized) return new([], "API key no válida o caducada");
-            if (response.StatusCode == HttpStatusCode.Forbidden) return new([], "La clave no tiene acceso; comprueba el plan y los permisos");
-            response.EnsureSuccessStatusCode();
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
-            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellation);
-            return ParseOpenCode(document.RootElement);
-        }
-        catch (OperationCanceledException) { return new([], "La consulta agotó el tiempo"); }
-        catch (HttpRequestException error) { return new([], error.StatusCode is { } code ? $"Error HTTP {(int)code}" : "Error de conexión"); }
-        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
-                                      or FormatException or ArgumentException or OverflowException)
-        { return new([], "Respuesta del proveedor inesperada"); }
     }
 
     public static async Task<ProviderReading> ReadOpenCodeLocalAsync()
@@ -371,14 +321,10 @@ internal static class Providers
 
     internal static ProviderReading ParseOpenCode(JsonElement root)
     {
-        // La API local responde data.go.*; el endpoint oficial con API key, usage.*.
-        JsonElement usage;
+        // La API local responde data.go.*.
         if (!root.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
-            || !data.TryGetProperty("go", out usage) || usage.ValueKind != JsonValueKind.Object)
-        {
-            if (!root.TryGetProperty("usage", out usage) || usage.ValueKind != JsonValueKind.Object)
-                throw new KeyNotFoundException("usage");
-        }
+            || !data.TryGetProperty("go", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            throw new KeyNotFoundException("usage");
 
         var metrics = new List<UsageMetric>();
         foreach (var (id, label) in new[] { ("rolling", "Sesión"), ("weekly", "Semanal"), ("monthly", "Mensual") })
