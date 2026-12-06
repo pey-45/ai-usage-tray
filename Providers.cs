@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -16,6 +17,28 @@ internal sealed record UsageMetric(string Label, string Text, double? Percent = 
     bool ShowInWidget = true);
 internal sealed record ProviderReading(IReadOnlyList<UsageMetric> Metrics, string? Error = null, DateTimeOffset? RetryAt = null,
     bool IsDemo = false);
+
+internal static class UsageError
+{
+    // Hora local concreta; añade el día cuando el reintento no cae hoy.
+    public static string RetryMoment(DateTimeOffset retryAt, DateTimeOffset? now = null)
+    {
+        var target = retryAt.ToLocalTime();
+        var today = (now ?? DateTimeOffset.Now).ToLocalTime().Date;
+        string time = target.ToString("HH:mm", CultureInfo.InvariantCulture);
+        if (target.Date == today)
+            return $"las {time}";
+        if (target.Date == today.AddDays(1))
+            return $"mañana a las {time}";
+        string date = target.Year == today.Year
+            ? target.ToString("dd/MM", CultureInfo.InvariantCulture)
+            : target.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
+        return $"el {date} a las {time}";
+    }
+
+    public static string Limited(string reason, DateTimeOffset retryAt, DateTimeOffset? now = null) =>
+        $"{reason} hasta {RetryMoment(retryAt, now)}";
+}
 
 internal sealed class ProviderState(ProviderDefinition definition, ProviderPreference preference, ProviderQueries? queries = null)
 {
@@ -44,16 +67,19 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
 internal sealed class ProviderQueries
 {
     public DateTimeOffset BlockedUntil { get; private set; }
+    public bool InProgress => _inProgress;
     private bool _inProgress;
 
-    public bool CanRead(DateTimeOffset now) => !_inProgress && now >= BlockedUntil;
+    public bool IsBlocked(DateTimeOffset now) => now < BlockedUntil;
+    public bool CanRead(DateTimeOffset now) => !_inProgress && !IsBlocked(now);
 
     public async Task<ProviderReading> ReadAsync(ProviderDefinition definition, ProviderPreference preference,
         HttpClient? client = null)
     {
-        if (DateTimeOffset.Now < BlockedUntil)
-            return new([], $"Consulta limitada hasta las {BlockedUntil.ToLocalTime():HH:mm:ss}", BlockedUntil);
-        if (_inProgress) return new([], "Ya hay una consulta en curso");
+        var now = DateTimeOffset.Now;
+        if (IsBlocked(now))
+            return new([], UsageError.Limited($"{definition.Name} limitó las consultas", BlockedUntil, now), BlockedUntil);
+        if (_inProgress) return new([], "Consulta en curso");
 
         _inProgress = true;
         try
@@ -153,6 +179,7 @@ internal static class Providers
     // Sin clave guardada, el CLI de OpenCode consulta los límites con su propia sesión.
     private const string OpenCodeDistribution = "Ubuntu";
     private const string OpenCodeUsageRoute = "/api/experimental/usage/limits";
+    private const string OpenCodeNotInstalledWsl = "OpenCode no está instalado en WSL";
     private const string OpenCodeUsageEndpoint = "https://opencode.ai/inference/go/v1/usage";
     private static readonly TimeSpan OpenCodeTimeout = TimeSpan.FromSeconds(30);
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(15) };
@@ -179,7 +206,7 @@ internal static class Providers
         catch (CryptographicException) { return new([], "Vuelve a introducir la API key en este usuario de Windows"); }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
                                       or FormatException or ArgumentException or OverflowException)
-        { return new([], "Respuesta del proveedor inesperada"); }
+        { return new([], "Respuesta del proveedor no reconocida"); }
     }
 
     private static async Task<ProviderReading> ReadOpenCodeHttpAsync(string key, HttpClient? client,
@@ -223,7 +250,10 @@ internal static class Providers
         var wsl = await ReadOpenCodeCliAsync("wsl.exe",
             ["-d", OpenCodeDistribution, "--", "bash", "-c",
                 $"exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"], "OpenCode en WSL");
-        return wsl.Error is null ? wsl : windows ?? wsl;
+        if (wsl.Error is null) return wsl;
+        if (wsl.Error == OpenCodeNotInstalledWsl)
+            return windows ?? new([], "OpenCode no está instalado en Windows ni en WSL");
+        return windows ?? wsl;
     }
 
     private static string? FindOpenCodeExecutable()
@@ -255,14 +285,36 @@ internal static class Providers
             using var document = JsonDocument.Parse(output);
             return ParseOpenCode(document.RootElement);
         }
-        catch (Win32Exception) { return new([], $"No se pudo ejecutar {source}"); }
-        catch (TimeoutException) { return new([], $"{source} tardó demasiado"); }
-        catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
+        catch (Win32Exception error)
+        {
+            return new([], error.NativeErrorCode is 2 or 3 && executable == "wsl.exe"
+                ? OpenCodeNotInstalledWsl
+                : $"No se pudo ejecutar {source}");
+        }
+        catch (TimeoutException)
+        {
+            return new([], $"{source} no respondió a tiempo");
+        }
+        catch (OpenCodeExitException error)
+        {
+            return new([], OpenCodeExitError(source, executable == "wsl.exe", error.ExitCode));
+        }
+        catch (Exception error) when (error is JsonException or FormatException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
-        { return new([], $"Sin datos de {source}"); }
+        {
+            return new([], $"Respuesta de {source} no reconocida");
+        }
+        catch (InvalidOperationException)
+        {
+            return new([], $"{source} no devolvió los límites");
+        }
     }
 
-    private static async Task<string> RunOpenCodeAsync(string executable, string[] arguments)
+    // En WSL, bash sale con 127 cuando no encuentra el CLI de OpenCode.
+    internal static string OpenCodeExitError(string source, bool wsl, int exitCode) =>
+        exitCode == 127 && wsl ? OpenCodeNotInstalledWsl : $"{source} no devolvió los límites";
+
+    internal static async Task<string> RunOpenCodeAsync(string executable, string[] arguments)
     {
         var startInfo = new ProcessStartInfo(executable)
         {
@@ -294,7 +346,7 @@ internal static class Providers
         }
 
         if (process.ExitCode != 0)
-            throw new InvalidOperationException();
+            throw new OpenCodeExitException(process.ExitCode);
 
         return output.Result;
     }
@@ -340,11 +392,18 @@ internal static class Providers
                     : value.GetDateTimeOffset();
             metrics.Add(Percentage(label, percent, reset));
         }
-        return metrics.Count == 0 ? new([], "El proveedor no devolvió límites") : new(metrics);
+        return metrics.Count == 0
+            ? new([], "OpenCode Go no devolvió límites")
+            : new(metrics);
     }
 
     private static UsageMetric Percentage(string label, double percent, DateTimeOffset? reset) =>
         double.IsFinite(percent) && percent >= 0 && percent <= 100
             ? new(label, $"{Math.Round(percent, MidpointRounding.AwayFromZero):0}%", percent, reset)
             : throw new FormatException("Porcentaje inválido.");
+
+    internal sealed class OpenCodeExitException(int exitCode) : Exception
+    {
+        public int ExitCode { get; } = exitCode;
+    }
 }

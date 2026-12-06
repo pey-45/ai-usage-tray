@@ -52,6 +52,33 @@ if (args.FirstOrDefault() == "--fake")
     return;
 }
 
+if (args.FirstOrDefault() == "--fake-agy")
+{
+    var mode = args[1];
+    switch (mode)
+    {
+        case "interactive-log":
+            File.WriteAllText(args[2],
+                "triggering interactive OAuth\n" +
+                "Failed to open browser: fork/exec rundll32.exe: operation not permitted\n");
+            break;
+        case "ignored-oauth-log":
+            File.WriteAllText(args[2],
+                "non-interactive OAuth\nOAuth authentication refreshed\nOAuth authentication failed\n");
+            break;
+        case "network":
+            Console.Error.WriteLine("dial tcp 203.0.113.1:443: connect: connection refused");
+            Environment.ExitCode = 1;
+            return;
+        case "error":
+            Console.Error.WriteLine("unexpected agy failure");
+            Environment.ExitCode = 1;
+            return;
+    }
+    await Task.Delay(Timeout.Infinite);
+    return;
+}
+
 if (args.FirstOrDefault() == "--live")
 {
     var live = await CodexUsageSource.ReadAsync();

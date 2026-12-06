@@ -2,7 +2,6 @@
 
 ## Funcionalidad
 
-- **Arreglar «Comprobar conexión» con Antigravity.** Con el proveedor `agy` se queda indefinidamente en «Comprobando» y nunca muestra el resultado.
 - **Garantizar que ningún proceso interrumpe al usuario.** Verificar que ninguno de los procesos que la app invoca o crea (`claude`, `codex app-server`, `agy`, `wsl` y sus hijos, incluidos auto-updaters) abre ventanas, consolas ni roba el foco en situaciones normales. Ejemplo: jugando a pantalla completa no debe aparecer una terminal que saque al escritorio. Revisar `SilentProcessJob.ConfigureHidden` y cada `ProcessStartInfo`, y probarlo con un juego o vídeo a pantalla completa.
 - **Internacionalizar la interfaz.** Como mínimo, español e inglés, según el idioma de Windows. Incluye widget, panel, Configuración, menú, notificaciones, mensajes de error y formato de fechas de reinicio.
 - **Retirar el soporte de API key de OpenCode Go.** El campo para introducirla desapareció en `5ee2351`, así que solo funciona una clave guardada antes. Eliminar `AcceptsKey`, `SetKey`, `ReadKey`, `ProtectedKey`, DPAPI y `ReadOpenCodeHttpAsync` (con su `catch` duplicado), y quedarse solo con la consulta local por WSL. Ajustar el texto de ayuda y las pruebas que preparan claves cifradas.

@@ -223,11 +223,59 @@ internal static class ProviderTests
         Check((await Providers.ReadAsync(definition, keyed, unauthorized)).Error?.Contains("API key") == true,
             "Invalid API key must be reported");
 
+        var damagedKey = new ProviderPreference { Id = "opencode", ProtectedKey = Convert.ToBase64String([1, 2, 3]) };
+        using var noRequests = new HttpClient(new MockHandler(_ => throw new Exception("A damaged key must not query")));
+        var damagedReading = await Providers.ReadAsync(definition, damagedKey, noRequests);
+        Check(damagedReading.Error == "Vuelve a introducir la API key en este usuario de Windows",
+            "An unreadable DPAPI key must point to the Windows user that saved it");
+
+        using var offline = new HttpClient(new MockHandler(_ => throw new HttpRequestException("sin red")));
+        var offlineReading = await Providers.ReadAsync(definition, keyed, offline);
+        Check(offlineReading.Error == "Error de conexión",
+            "Network failures must report the missing connection");
+
+        var retryAt = DateTimeOffset.Now.AddMinutes(10);
+        long requests = 0;
+        using var limited = new HttpClient(new MockHandler(_ => {
+            requests++;
+            var response = new HttpResponseMessage((HttpStatusCode)429);
+            response.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(retryAt);
+            return response;
+        }));
+        var queries = new ProviderQueries();
+        var limitedFirst = await queries.ReadAsync(definition, keyed, limited);
+        Check(limitedFirst.RetryAt is not null && limitedFirst.Error == "Consultas limitadas temporalmente",
+            "A 429 must report the temporary limit with its retry time");
+        var limitedAgain = await queries.ReadAsync(definition, keyed, limited);
+        Check(requests == 1 && limitedAgain.RetryAt == limitedFirst.RetryAt
+            && limitedAgain.Error is { } blockedError
+            && blockedError.StartsWith("OpenCode Go limitó las consultas hasta "),
+            "An existing block must not start a second query and must keep its retry time");
+        var morning = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 26, 9, 0, 0)));
+        Check(UsageError.RetryMoment(morning, morning).StartsWith("las 09:00"), "Same-day retries must show only the local time");
+        Check(UsageError.RetryMoment(morning.AddDays(1), morning).StartsWith("mañana a las 09:00"),
+            "Next-day retries must show mañana and the local time");
+        Check(UsageError.RetryMoment(morning.AddDays(4), morning).Contains("el 30/12 a las 09:00"),
+            "Later retries must show the date and the local time");
+
         // Sin clave no debe salir a la red: se usa la sesión local de OpenCode en WSL.
         var noKey = new ProviderPreference { Id = "opencode" };
         using var unreachable = new HttpClient(new MockHandler(_ => throw new Exception("A missing key must use the local session")));
         var localReading = await Providers.ReadAsync(definition, noKey, unreachable);
         Check(localReading.Error is not null || localReading.Metrics.Count > 0, "Missing key must fall back to the local session");
+
+        // OpenCode en WSL: bash sale con 127 cuando no encuentra el CLI en $HOME/.opencode/bin.
+        Check(Providers.OpenCodeExitError("OpenCode en WSL", wsl: true, exitCode: 127) == "OpenCode no está instalado en WSL",
+            "Exit 127 from WSL must mean OpenCode is not installed in WSL");
+        Check(Providers.OpenCodeExitError("OpenCode en WSL", wsl: true, exitCode: 1) == "OpenCode en WSL no devolvió los límites",
+            "Other WSL exit codes must stay as missing limits");
+        Check(Providers.OpenCodeExitError("OpenCode en Windows", wsl: false, exitCode: 127) == "OpenCode en Windows no devolvió los límites",
+            "Exit 127 must only mean not installed for WSL");
+        Exception? exitFailure = null;
+        try { await Providers.RunOpenCodeAsync("cmd.exe", ["/c", "exit", "127"]); }
+        catch (Exception error) { exitFailure = error; }
+        Check(exitFailure is Providers.OpenCodeExitException { ExitCode: 127 },
+            "A non-zero OpenCode exit must fail and preserve its exit code");
 
         // Gemini (Antigravity) default position, `agy -p "/usage"` parsing and widget/panel split
         Check(Providers.All[0].Id == "claude" && Providers.All[1].Id == "codex" && Providers.All[2].Id == "gemini",
@@ -301,7 +349,76 @@ internal static class ProviderTests
             Check(fromProcess.Error is null && fromProcess.Metrics.Count == 4, "Gemini must read the /usage payload from agy's stdout");
             var apiKeyMode = await AntigravityUsageSource.ReadFromProcessAsync(
                 new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "exit", "2" } });
-            Check(apiKeyMode.Error?.Contains("API key") == true, "agy exit code 2 (API key mode) must explain the missing account quota");
+            Check(apiKeyMode.Error == "agy usa una API key, que no informa de cuotas",
+                "agy exit code 2 (API key mode) must explain the missing account quota without prescribing Google");
+
+            System.Diagnostics.ProcessStartInfo FakeAgy(params string[] arguments)
+            {
+                var info = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!);
+                info.ArgumentList.Add("--fake-agy");
+                foreach (var argument in arguments) info.ArgumentList.Add(argument);
+                return info;
+            }
+
+            var interactiveLog = Path.Combine(agyDir, "interactive.log");
+            var oauthTimer = System.Diagnostics.Stopwatch.StartNew();
+            var oauthWait = await AntigravityUsageSource.ReadFromProcessAsync(
+                FakeAgy("interactive-log", interactiveLog), TimeSpan.FromSeconds(10), interactiveLog);
+            Check(oauthWait.Error is { } oauthError
+                && oauthError == "Sesión de Antigravity no iniciada"
+                && !oauthError.Contains("Google", StringComparison.OrdinalIgnoreCase)
+                && oauthTimer.Elapsed < TimeSpan.FromSeconds(5),
+                "The exact 'triggering interactive OAuth' log line must end promptly with a short session message");
+
+            var ignoredLog = Path.Combine(agyDir, "ignored.log");
+            Exception? ignoredFailure = null;
+            try
+            {
+                await AntigravityUsageSource.ReadFromProcessAsync(
+                    FakeAgy("ignored-oauth-log", ignoredLog), TimeSpan.FromMilliseconds(700), ignoredLog);
+            }
+            catch (Exception error) { ignoredFailure = error; }
+            Check(ignoredFailure is OperationCanceledException,
+                "Non-interactive or failed OAuth text must not be treated as a pending session");
+
+            var previousLog = Path.Combine(agyDir, "previous.log");
+            File.WriteAllText(previousLog, "triggering interactive OAuth\n");
+            Exception? previousFailure = null;
+            try
+            {
+                await AntigravityUsageSource.ReadFromProcessAsync(
+                    FakeAgy("hang"), TimeSpan.FromMilliseconds(700), previousLog);
+            }
+            catch (Exception error) { previousFailure = error; }
+            Check(previousFailure is OperationCanceledException,
+                "A marker left in an old log must not be treated as a pending session");
+
+            Exception? unreadableFailure = null;
+            try
+            {
+                await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("hang"), TimeSpan.FromMilliseconds(700), agyDir);
+            }
+            catch (Exception error) { unreadableFailure = error; }
+            Check(unreadableFailure is OperationCanceledException,
+                "A log read failure must not be treated as a pending session");
+
+            var timeoutTimer = System.Diagnostics.Stopwatch.StartNew();
+            Exception? timeoutFailure = null;
+            try
+            {
+                await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("hang"), TimeSpan.FromMilliseconds(500));
+            }
+            catch (Exception error) { timeoutFailure = error; }
+            Check(timeoutFailure is OperationCanceledException && timeoutTimer.Elapsed < TimeSpan.FromSeconds(5),
+                "A silent agy wait must hit the total deadline");
+
+            var network = await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("network"), TimeSpan.FromSeconds(10));
+            Check(network.Error == "Sin conexión con Antigravity",
+                "A network failure must stay distinguishable from a missing session");
+
+            var processError = await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("error"), TimeSpan.FromSeconds(10));
+            Check(processError.Error == "agy terminó con un error",
+                "A process failure must stay distinguishable from a missing session");
         }
         finally { Directory.Delete(agyDir, true); }
 
@@ -313,7 +430,7 @@ internal static class ProviderTests
         Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, localNow.Offset), localNow) == "Reinicio lun 30/12 23:59",
             "Later reset must show abbreviated weekday, date and time without colon or trailing dot");
 
-        Console.WriteLine("OK: Go/Gemini parsing, reset formatting, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
+        Console.WriteLine("OK: Go/Gemini parsing, Antigravity auth wait and deadline, reset formatting, HTTP errors, backoff, settings, ordering and DPAPI credentials.");
     }
 
     public static void Preview(string directory)

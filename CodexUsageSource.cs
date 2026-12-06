@@ -16,19 +16,34 @@ internal static class CodexUsageSource
         {
             var executable = FindExecutable();
             if (executable is null)
-                return new(Error: "Instala Codex o Codex CLI");
+                return new(Error: "Codex no está instalado");
 
             return await ReadFromProcessAsync(CreateStartInfo(executable));
         }
-        catch (OperationCanceledException) { return new(Error: "Codex tardó demasiado"); }
-        catch (Win32Exception) { return new(Error: "No se pudo ejecutar Codex"); }
-        catch (UnauthorizedAccessException) { return new(Error: "Codex inaccesible"); }
-        catch (IOException) { return new(Error: "Se perdió la conexión con Codex"); }
-        catch (CodexRpcException) { return new(Error: "Codex rechazó la consulta; comprueba tu sesión"); }
+        catch (OperationCanceledException)
+        {
+            return new(Error: "Codex no respondió a tiempo");
+        }
+        catch (Win32Exception)
+        {
+            return new(Error: "No se pudo ejecutar Codex");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new(Error: "Sin permiso para ejecutar Codex");
+        }
+        catch (IOException)
+        {
+            return new(Error: "Codex cerró la conexión");
+        }
+        catch (CodexRpcException)
+        {
+            return new(Error: "Codex rechazó la consulta de límites");
+        }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
         {
-            return new(Error: "Respuesta de Codex inesperada");
+            return new(Error: "Respuesta de Codex no reconocida");
         }
     }
 
@@ -54,7 +69,7 @@ internal static class CodexUsageSource
         startInfo.StandardOutputEncoding = Encoding.UTF8;
         using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(20));
         var token = cancellation.Token;
-        using var process = Process.Start(startInfo) ?? throw new IOException("Codex no arrancó.");
+        using var process = Process.Start(startInfo) ?? throw new Win32Exception();
         using var job = SilentProcessJob.Attach(process);
         // Drain diagnostics without retaining credentials or allowing a full stderr pipe to block RPC.
         var diagnostics = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
@@ -133,7 +148,7 @@ internal static class CodexUsageSource
             else week = reading;
         }
         return session is null && week is null
-            ? new(Error: "Codex no devolvió límites de 5 h o semanales")
+            ? new(Error: "Codex no informa de límites de 5 h ni semanales")
             : new(session, week, now);
     }
 

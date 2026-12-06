@@ -357,18 +357,38 @@ internal sealed class ConfigurationForm : Form
         var preference = (ProviderPreference)item.Tag!;
         var provider = GetProvider(preference.Id);
         // A background refresh or a rate-limit block says nothing about the connection; don't mark it as failed.
-        if (!provider.Queries.CanRead(DateTimeOffset.Now))
+        var now = DateTimeOffset.Now;
+        if (provider.Queries.IsBlocked(now))
         {
-            _status.Text = "Hay una consulta en curso o limitada. Vuelve a intentarlo en unos segundos.";
+            _status.Text = UsageError.Limited($"{provider.Definition.Name} limitó las consultas", provider.Queries.BlockedUntil, now);
+            return;
+        }
+        if (provider.Queries.InProgress)
+        {
+            _status.Text = "Consulta en curso";
             return;
         }
         _testing = true;
         _test.Enabled = false;
         _status.Text = "Comprobando…";
-        var reading = await provider.Queries.ReadAsync(provider.Definition, preference);
-        if (IsDisposed) return;
-        _testing = false;
-        _test.Enabled = _editingItem is not null;
+        ProviderReading reading;
+        try
+        {
+            reading = await provider.Queries.ReadAsync(provider.Definition, preference);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException
+                                          or System.ComponentModel.Win32Exception or OperationCanceledException)
+        {
+            reading = new([], "No se pudo comprobar la conexión");
+        }
+        finally
+        {
+            _testing = false;
+            if (!IsDisposed && !Disposing)
+                _test.Enabled = _editingItem is not null;
+        }
+
+        if (IsDisposed || Disposing) return;
         item.SubItems[1].Text = ProviderState.ConnectionStatus(reading, read: true);
         if (_editingItem == item)
             _status.Text = reading.Error is { } error ? $"No conectado: {error}" : "Conectado";

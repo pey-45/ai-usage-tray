@@ -14,6 +14,10 @@ internal static class AntigravityUsageSource
 
     private static readonly string LogFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "agy-usage.log");
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(45);
+    private const string SessionRequiredError = "Sesión de Antigravity no iniciada";
+    private const string NetworkError = "Sin conexión con Antigravity";
+    private const string ProcessError = "agy terminó con un error";
 
     public static async Task<ProviderReading> ReadAsync()
     {
@@ -22,19 +26,34 @@ internal static class AntigravityUsageSource
         {
             var executable = FindAgyExecutable();
             if (executable is null)
-                return new([], "Instala Antigravity CLI (agy) e inicia sesión");
+                return new([], "Antigravity CLI (agy) no está instalado");
 
             // Keep agy from leaving a new log file in ~/.gemini/antigravity-cli/log on every poll.
             Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
             try { File.Delete(LogFilePath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
 
-            return await ReadFromProcessAsync(CreateStartInfo(executable, LogFilePath));
+            return await ReadFromProcessAsync(CreateStartInfo(executable, LogFilePath), logFilePath: LogFilePath);
         }
-        catch (OperationCanceledException) { return new([], "Antigravity tardó demasiado"); }
-        catch (Win32Exception) { return new([], "No se pudo ejecutar agy"); }
-        catch (UnauthorizedAccessException) { return new([], "agy inaccesible"); }
-        catch (IOException) { return new([], "Se perdió la conexión con agy"); }
-        catch (JsonException) { return new([], "Respuesta de Antigravity inesperada"); }
+        catch (OperationCanceledException)
+        {
+            return new([], "agy no respondió a tiempo");
+        }
+        catch (Win32Exception)
+        {
+            return new([], "No se pudo ejecutar agy");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new([], "Sin permiso para ejecutar agy");
+        }
+        catch (IOException)
+        {
+            return new([], "agy cerró la conexión");
+        }
+        catch (JsonException)
+        {
+            return new([], "Respuesta de agy no reconocida");
+        }
     }
 
     internal static ProcessStartInfo CreateStartInfo(string executable, string logFilePath)
@@ -53,7 +72,8 @@ internal static class AntigravityUsageSource
         return startInfo;
     }
 
-    internal static async Task<ProviderReading> ReadFromProcessAsync(ProcessStartInfo startInfo, TimeSpan? timeout = null)
+    internal static async Task<ProviderReading> ReadFromProcessAsync(ProcessStartInfo startInfo, TimeSpan? timeout = null,
+        string? logFilePath = null)
     {
         SilentProcessJob.ConfigureHidden(startInfo);
         startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
@@ -61,34 +81,110 @@ internal static class AntigravityUsageSource
         startInfo.RedirectStandardOutput = true;
         startInfo.RedirectStandardError = true;
         startInfo.StandardOutputEncoding = Encoding.UTF8;
-        using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(45));
-        using var process = Process.Start(startInfo) ?? throw new IOException("agy no arrancó.");
+        startInfo.StandardErrorEncoding = Encoding.UTF8;
+
+        // Only inspect bytes appended after this call; an old log must never look like a pending login.
+        long? logOffset = null;
+        if (logFilePath is not null)
+        {
+            try { logOffset = File.Exists(logFilePath) ? new FileInfo(logFilePath).Length : 0; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        using var deadline = new CancellationTokenSource(timeout ?? DefaultTimeout);
+        using var process = Process.Start(startInfo) ?? throw new Win32Exception();
         using var job = SilentProcessJob.Attach(process);
         process.StandardInput.Close();
+
+        var outputTask = process.StandardOutput.ReadToEndAsync(deadline.Token);
+        var errorTask = process.StandardError.ReadToEndAsync(deadline.Token);
+        var logTask = logOffset is null ? Task.FromResult(false)
+            : WatchInteractiveAsync(logFilePath!, logOffset.Value, process, deadline.Token);
+
         try
         {
-            var output = process.StandardOutput.ReadToEndAsync(cancellation.Token);
-            var diagnostics = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cancellation.Token);
-            await process.WaitForExitAsync(cancellation.Token);
-            string stdout = await output;
-            try { await diagnostics; } catch (IOException) { }
+            await Task.WhenAll(outputTask, errorTask, logTask, process.WaitForExitAsync(deadline.Token))
+                .WaitAsync(deadline.Token);
+            if (await logTask) return new([], SessionRequiredError);
 
+            string stdout = await outputTask;
+            string stderr = await errorTask;
             if (process.ExitCode == 2)
-                return new([], "agy usa una API key sin cuota de cuenta; inicia sesión con Google");
+                return new([], "agy usa una API key, que no informa de cuotas");
             if (string.IsNullOrWhiteSpace(stdout))
-                return new([], process.ExitCode == 0 ? "Antigravity no devolvió cuotas" : "agy falló; comprueba tu sesión");
+                return new([], process.ExitCode == 0
+                    ? "Antigravity no devolvió cuotas"
+                    : IsNetworkFailure(stderr) ? NetworkError : ProcessError);
             return ParseUsage(stdout, DateTimeOffset.UtcNow);
         }
-        finally
+        catch (OperationCanceledException)
         {
-            if (!process.HasExited)
-            {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-                catch (Win32Exception) { }
-            }
+            KillTree(process);
+            throw;
         }
     }
+
+    // Only the current invocation's log is a confirmed source for the interactive login phase. The exact
+    // marker keeps "non-interactive OAuth" and refreshed/failed authentication from looking like a session.
+    private static async Task<bool> WatchInteractiveAsync(string path, long offset, Process process, CancellationToken token)
+    {
+        const string marker = "triggering interactive OAuth";
+        var buffer = new byte[4096];
+        string tail = "";
+        while (true)
+        {
+            bool exited = process.HasExited;
+            try
+            {
+                using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                if (stream.Length < offset)
+                {
+                    offset = 0;
+                    tail = "";
+                }
+                long length = stream.Length;
+                if (length > offset) stream.Seek(offset, SeekOrigin.Begin);
+                while (offset < length)
+                {
+                    int read = await stream.ReadAsync(buffer, token);
+                    if (read <= 0) break;
+                    string text = tail + Encoding.UTF8.GetString(buffer, 0, read);
+                    if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
+                    {
+                        KillTree(process);
+                        return true;
+                    }
+                    // Keep a small overlap so the marker can be split between two reads of this same file.
+                    tail = text.Length > 64 ? text[^64..] : text;
+                    offset += read;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+
+            if (exited) return false;
+            await Task.Delay(150, token);
+        }
+    }
+
+    private static void KillTree(Process process)
+    {
+        if (process.HasExited) return;
+        try { process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { }
+        catch (Win32Exception) { }
+    }
+
+    private static bool IsNetworkFailure(string text) =>
+        text.Contains("dial tcp", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("no such host", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("connection refused", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("network is unreachable", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("i/o timeout", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("tls handshake", StringComparison.OrdinalIgnoreCase)
+        || text.Contains("connection reset", StringComparison.OrdinalIgnoreCase);
 
     public static string? FindAgyExecutable()
     {
@@ -120,7 +216,7 @@ internal static class AntigravityUsageSource
             || !root.TryGetProperty("command", out var command) || command.ValueKind != JsonValueKind.Object
             || !command.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
             || !data.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
-            return new([], "agy no reconoció /usage; actualiza con agy update");
+            return new([], "Esta versión de agy no admite /usage");
 
         BucketReading? gemini5h = null, geminiWeekly = null, partner5h = null, partnerWeekly = null;
         foreach (var group in groups.EnumerateArray())
@@ -171,7 +267,7 @@ internal static class AntigravityUsageSource
         if (partnerWeekly is { } pw) metrics.Add(Metric("Claude y GPT · Semanal", pw.UsedPercent, pw.ResetAt, showInWidget: false));
 
         return metrics.Count == 0
-            ? new([], "Antigravity no devolvió cuotas de modelos")
+            ? new([], "Antigravity no devolvió cuotas")
             : new(metrics);
 
         static string Text(JsonElement element, string name) =>

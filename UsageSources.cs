@@ -47,23 +47,46 @@ internal static class UsageSources
                 usage = await RequestClaudeUsageAsync(credentials.Token);
             }
 
-            return usage ?? new(Error: "Sesión no autorizada");
+            return usage ?? new(Error: "Sesión de Claude Code caducada");
         }
-        catch (FileNotFoundException) { return new(Error: "Faltan las credenciales"); }
-        catch (DirectoryNotFoundException) { return new(Error: "Faltan las credenciales"); }
-        catch (UnauthorizedAccessException) { return new(Error: "Credenciales inaccesibles"); }
-        catch (IOException) { return new(Error: "Error de lectura"); }
-        catch (Win32Exception) { return new(Error: "No se pudo ejecutar Claude CLI"); }
-        catch (TimeoutException) { return new(Error: "Claude CLI tardó demasiado"); }
-        catch (OperationCanceledException) { return new(Error: "La petición agotó el tiempo"); }
+        catch (FileNotFoundException)
+        {
+            return new(Error: "Sesión de Claude Code no iniciada");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return new(Error: "Sesión de Claude Code no iniciada");
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return new(Error: "Sin permiso para leer las credenciales de Claude Code");
+        }
+        catch (IOException)
+        {
+            return new(Error: "Las credenciales de Claude Code están bloqueadas por otro programa");
+        }
+        catch (Win32Exception)
+        {
+            return new(Error: "Claude Code no está instalado");
+        }
+        catch (TimeoutException)
+        {
+            return new(Error: "Claude Code no respondió a tiempo");
+        }
+        catch (OperationCanceledException)
+        {
+            return new(Error: "El servidor de Claude no respondió a tiempo");
+        }
         catch (HttpRequestException error)
         {
-            return new(Error: error.StatusCode is { } status ? $"Error HTTP {(int)status}" : "Error de conexión");
+            return new(Error: error.StatusCode is { } status
+                ? $"Error del servidor de Claude (HTTP {(int)status})"
+                : "Sin conexión con el servidor de Claude");
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException)
         {
-            return new(Error: "Formato de datos inesperado");
+            return new(Error: "Respuesta de Claude no reconocida");
         }
     }
 
@@ -103,12 +126,12 @@ internal static class UsageSources
         Process process;
         try
         {
-            process = Process.Start(startInfo)!;
+            process = Process.Start(startInfo) ?? throw new Win32Exception();
         }
         catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3)
         {
             startInfo.FileName = Path.Combine(Profile, ".local", "bin", "claude.exe");
-            process = Process.Start(startInfo)!;
+            process = Process.Start(startInfo) ?? throw new Win32Exception();
         }
 
         using (process)
@@ -151,7 +174,7 @@ internal static class UsageSources
             var retryAt = retryAfter?.Delta is { } delay
                 ? now + delay
                 : retryAfter?.Date ?? now.AddMinutes(15);
-            return new(Error: $"limitado hasta {retryAt.ToLocalTime():HH:mm}", RetryAt: retryAt);
+            return new(Error: UsageError.Limited("Claude limitó las consultas", retryAt, now), RetryAt: retryAt);
         }
 
         response.EnsureSuccessStatusCode();
