@@ -150,9 +150,7 @@ internal static class Providers
         new("opencode", "OpenCode Go", "Go", false, "opencode", AcceptsKey: true)
     ];
 
-    // OpenCode Go no deja una credencial legible en Windows y el plan Go no siempre ofrece una API
-    // key en la consola. Si no hay clave se piden los límites a la API local de OpenCode en WSL,
-    // que ya refresca el token por su cuenta; si la hay, se usa el endpoint oficial.
+    // Sin clave guardada, el CLI de OpenCode consulta los límites con su propia sesión.
     private const string OpenCodeDistribution = "Ubuntu";
     private const string OpenCodeUsageRoute = "/api/experimental/usage/limits";
     private const string OpenCodeUsageEndpoint = "https://opencode.ai/inference/go/v1/usage";
@@ -214,26 +212,59 @@ internal static class Providers
 
     public static async Task<ProviderReading> ReadOpenCodeLocalAsync()
     {
+        ProviderReading? windows = null;
+        if (FindOpenCodeExecutable() is { } executable)
+        {
+            windows = await ReadOpenCodeCliAsync(executable, ["api", "GET", OpenCodeUsageRoute],
+                "OpenCode en Windows");
+            if (windows.Error is null) return windows;
+        }
+
+        var wsl = await ReadOpenCodeCliAsync("wsl.exe",
+            ["-d", OpenCodeDistribution, "--", "bash", "-c",
+                $"exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"], "OpenCode en WSL");
+        return wsl.Error is null ? wsl : windows ?? wsl;
+    }
+
+    private static string? FindOpenCodeExecutable()
+    {
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        var paths = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Select(path => path.Trim().Trim('"'))
+            .Where(Path.IsPathFullyQualified)
+            .Concat([Path.Combine(profile, ".local", "bin"), Path.Combine(roaming, "npm")]);
+        foreach (var path in paths)
+        {
+            var executable = Path.Combine(path, "opencode.exe");
+            if (File.Exists(executable)) return executable;
+
+            // npm añade un .cmd al PATH, pero el paquete incluye el ejecutable nativo.
+            executable = Path.Combine(path, "node_modules", "@opencode", "cli", "bin", "opencode.exe");
+            if (File.Exists(executable)) return executable;
+        }
+        return null;
+    }
+
+    private static async Task<ProviderReading> ReadOpenCodeCliAsync(string executable, string[] arguments,
+        string source)
+    {
         try
         {
-            var output = await RunOpenCodeAsync();
+            var output = await RunOpenCodeAsync(executable, arguments);
             using var document = JsonDocument.Parse(output);
             return ParseOpenCode(document.RootElement);
         }
-        catch (Win32Exception) { return new([], "No se pudo ejecutar WSL"); }
-        catch (FileNotFoundException) { return new([], "No se pudo ejecutar WSL"); }
-        catch (TimeoutException) { return new([], "OpenCode tardó demasiado"); }
-        catch (OperationCanceledException) { return new([], "OpenCode tardó demasiado"); }
+        catch (Win32Exception) { return new([], $"No se pudo ejecutar {source}"); }
+        catch (TimeoutException) { return new([], $"{source} tardó demasiado"); }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
-                                      or KeyNotFoundException or ArgumentException)
-        { return new([], "Sin datos de OpenCode Go"); }
+                                      or KeyNotFoundException or ArgumentException or OverflowException)
+        { return new([], $"Sin datos de {source}"); }
     }
 
-    // WSL ejecuta el CLI de OpenCode con el usuario y el HOME de la distribución, donde vive la
-    // sesión ya autorizada. Se oculta la consola para que no parpadee en cada consulta.
-    private static async Task<string> RunOpenCodeAsync()
+    private static async Task<string> RunOpenCodeAsync(string executable, string[] arguments)
     {
-        var startInfo = new ProcessStartInfo("wsl.exe")
+        var startInfo = new ProcessStartInfo(executable)
         {
             CreateNoWindow = true,
             UseShellExecute = false,
@@ -241,8 +272,7 @@ internal static class Providers
             RedirectStandardError = true,
         };
 
-        foreach (var argument in new[] { "-d", OpenCodeDistribution, "--", "bash", "-c",
-                     $"exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}" })
+        foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
 
         using var process = Process.Start(startInfo) ?? throw new Win32Exception();
@@ -250,7 +280,7 @@ internal static class Providers
 
         // Hay que vaciar las dos tuberías a la vez: si una se llena, el proceso se queda bloqueado.
         var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        var errors = process.StandardError.ReadToEndAsync(timeout.Token);
+        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
         try
         {
             await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token));
@@ -264,7 +294,7 @@ internal static class Providers
         }
 
         if (process.ExitCode != 0)
-            throw new InvalidOperationException(errors.Result);
+            throw new InvalidOperationException();
 
         return output.Result;
     }

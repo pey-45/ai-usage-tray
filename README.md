@@ -33,12 +33,11 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
   ubicaciones habituales de instalación o del paquete de Codex Desktop. Las ventanas se identifican
   por su duración (5 horas y 7 días), incluso si el servidor devuelve solo una de ellas.
   El panel indica cuándo se consultó cada proveedor, no la última vez que lo usaste.
-- **OpenCode Go:** `GET /api/experimental/usage/limits` de la API local de OpenCode, ejecutada a
-  través de WSL (`wsl.exe -d Ubuntu -- .../opencode api GET ...`). OpenCode resuelve y refresca el
-  token OAuth por su cuenta. Si ya hay una clave de Go guardada, se conserva y se sigue usando
+- **OpenCode Go:** el CLI consulta `GET /api/experimental/usage/limits` con su sesión iniciada.
+  El tray busca OpenCode primero en Windows (incluidas las instalaciones por npm) y, si no obtiene
+  los límites, lo intenta en Ubuntu de WSL. Si ya hay una clave de Go guardada, se sigue usando
   el endpoint oficial (`https://opencode.ai/inference/go/v1/usage`).
   Muestra las ventanas de 5 horas, semanal y mensual tanto en el widget como en el panel.
-  Requiere WSL en marcha con OpenCode instalado y sesión iniciada.
   [Documentación del endpoint](https://opencode.ai/docs/console/go/#usage).
 - **Logos:** se incluyen como recursos del ejecutable, con variantes para los temas claro y oscuro.
   No requieren instalar las aplicaciones de escritorio de Claude o Codex. Su procedencia figura en `assets/README.md`.
