@@ -1,37 +1,93 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace UsageTray;
 
 /// <summary>
-/// Confines a background CLI probe to a single hidden Win32 process inside a Job Object:
-/// no child processes may be spawned (blocking detached auto-updaters or console windows)
-/// and the process is terminated automatically if the job handle is closed.
+/// Starts a CLI on an inactive desktop and confines it to a one-process job from creation.
 /// </summary>
 internal sealed class SilentProcessJob : IDisposable
 {
     private const int JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitActiveProcess = 0x00000008;
     private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+    private const uint CreateNoWindow = 0x08000000;
+    private const uint ExtendedStartupInfoPresent = 0x00080000;
+    private const uint CreateUnicodeEnvironment = 0x00000400;
+    private const uint CreateSuspended = 0x00000004;
+    private const uint StartfUseShowWindow = 0x00000001;
+    private const uint StartfForceOffFeedback = 0x00000080;
+    private const uint StartfUseStdHandles = 0x00000100;
+    private const uint DesktopCreateWindow = 0x0002;
+    private const uint ProcThreadAttributeHandleList = 0x00020002;
+    private const uint ProcThreadAttributeJobList = 0x0002000D;
 
-    private nint _handle;
+    private readonly SafeFileHandle _job;
+    private nint _desktop;
+    public Process Process { get; }
+    public StreamWriter StandardInput { get; }
+    public StreamReader StandardOutput { get; }
+    public StreamReader StandardError { get; }
 
-    private SilentProcessJob(nint handle) => _handle = handle;
-
-    public static void ConfigureHidden(ProcessStartInfo startInfo)
+    private SilentProcessJob(SafeFileHandle job, nint desktop, Process process, StreamWriter input,
+        StreamReader output, StreamReader error)
     {
-        startInfo.CreateNoWindow = true;
-        startInfo.UseShellExecute = false;
-        startInfo.WindowStyle = ProcessWindowStyle.Hidden;
+        _job = job;
+        _desktop = desktop;
+        Process = process;
+        StandardInput = input;
+        StandardOutput = output;
+        StandardError = error;
     }
 
-    public static SilentProcessJob? Attach(Process process)
+    public static SilentProcessJob Start(ProcessStartInfo startInfo)
     {
-        nint job = CreateJobObjectW(0, null);
-        if (job == 0)
-            return null;
+        var job = CreateJobObjectW(0, null);
+        nint desktop = 0;
+        AnonymousPipeServerStream? input = null, output = null, error = null;
+        Process? process = null;
+        try
+        {
+            if (job.IsInvalid) throw new Win32Exception();
+            ConfigureJob(job);
 
+            var desktopName = $"UsageTray-{Guid.NewGuid():N}";
+            uint thread = GetCurrentThreadId();
+            nint originalDesktop = GetThreadDesktop(thread);
+            if (originalDesktop == 0) throw new Win32Exception();
+            desktop = CreateDesktopW(desktopName, 0, 0, 0, DesktopCreateWindow, 0);
+            if (desktop == 0) throw new Win32Exception();
+            // CreateDesktop can associate the new desktop with this thread. Keep the tray on its original desktop.
+            if (GetThreadDesktop(thread) != originalDesktop && !SetThreadDesktop(originalDesktop))
+                throw new Win32Exception();
+
+            input = new(PipeDirection.Out, HandleInheritability.Inheritable);
+            output = new(PipeDirection.In, HandleInheritability.Inheritable);
+            error = new(PipeDirection.In, HandleInheritability.Inheritable);
+            process = StartInJob(startInfo, job, desktopName, input, output, error);
+            return new SilentProcessJob(job, desktop, process,
+                new StreamWriter(input, startInfo.StandardInputEncoding ?? new UTF8Encoding(false)) { AutoFlush = true },
+                new StreamReader(output, startInfo.StandardOutputEncoding ?? Console.OutputEncoding),
+                new StreamReader(error, startInfo.StandardErrorEncoding ?? Console.OutputEncoding));
+        }
+        catch
+        {
+            job.Dispose();
+            process?.Dispose();
+            input?.Dispose();
+            output?.Dispose();
+            error?.Dispose();
+            if (desktop != 0) CloseDesktop(desktop);
+            throw;
+        }
+    }
+
+    private static void ConfigureJob(SafeFileHandle job)
+    {
         var limits = new JobObjectExtendedLimitInformation
         {
             BasicLimitInformation = new JobObjectBasicLimitInformation
@@ -44,28 +100,151 @@ internal sealed class SilentProcessJob : IDisposable
 
         if (!SetInformationJobObject(job, JobObjectExtendedLimitInformationClass, in limits,
                 (uint)Marshal.SizeOf<JobObjectExtendedLimitInformation>()))
-        {
-            CloseHandle(job);
-            return null;
-        }
+            throw new Win32Exception();
+    }
 
+    private static Process StartInJob(ProcessStartInfo startInfo, SafeFileHandle job, string desktopName,
+        AnonymousPipeServerStream input, AnonymousPipeServerStream output, AnonymousPipeServerStream error)
+    {
+        var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(),
+            output.ClientSafePipeHandle.DangerousGetHandle(), error.ClientSafePipeHandle.DangerousGetHandle() };
+        var commandLine = new StringBuilder().Append('"').Append(startInfo.FileName).Append('"');
+        if (startInfo.ArgumentList.Count == 0)
+            commandLine.Append(' ').Append(startInfo.Arguments);
+        else
+            foreach (string argument in startInfo.ArgumentList) AppendArgument(commandLine, argument);
+        string environment = string.Concat(startInfo.Environment.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(entry => $"{entry.Key}={entry.Value}\0")) + "\0";
+
+        nuint size = 0;
+        InitializeProcThreadAttributeList(0, 2, 0, ref size);
+        nint attributes = Marshal.AllocHGlobal(checked((nint)size));
+        nint values = 0;
         try
         {
-            if (AssignProcessToJobObject(job, process.Handle))
-                return new SilentProcessJob(job);
-        }
-        catch (InvalidOperationException) { } // Process exited before attachment.
-        catch (Win32Exception) { }
+            values = Marshal.AllocHGlobal(4 * nint.Size);
+            if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref size))
+                throw new Win32Exception();
+            try
+            {
+                Marshal.Copy(handles, 0, values, handles.Length);
+                nint jobValue = values + 3 * nint.Size;
+                Marshal.WriteIntPtr(jobValue, job.DangerousGetHandle());
+                if (!UpdateProcThreadAttribute(attributes, 0, ProcThreadAttributeHandleList, values, (nuint)(3 * nint.Size), 0, 0)
+                    || !UpdateProcThreadAttribute(attributes, 0, ProcThreadAttributeJobList, jobValue, (nuint)nint.Size, 0, 0))
+                    throw new Win32Exception();
 
-        CloseHandle(job);
-        return null;
+                var startup = new StartupInfoEx
+                {
+                    StartupInfo = new StartupInfo
+                    {
+                        Size = (uint)Marshal.SizeOf<StartupInfoEx>(), Desktop = desktopName,
+                        Flags = StartfUseShowWindow | StartfForceOffFeedback | StartfUseStdHandles,
+                        Input = handles[0], Output = handles[1], Error = handles[2]
+                    },
+                    Attributes = attributes
+                };
+                const uint flags = CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfoPresent | CreateSuspended;
+                if (!CreateProcessW(null, commandLine, 0, 0, true, flags, environment,
+                    startInfo.WorkingDirectory.Length == 0 ? null : startInfo.WorkingDirectory, in startup, out var created))
+                    throw new Win32Exception();
+
+                try
+                {
+                    input.DisposeLocalCopyOfClientHandle();
+                    output.DisposeLocalCopyOfClientHandle();
+                    error.DisposeLocalCopyOfClientHandle();
+                    var process = Process.GetProcessById(created.ProcessId);
+                    try
+                    {
+                        // Retain a handle even if the CLI exits as soon as its thread is resumed.
+                        _ = process.SafeHandle;
+                        if (ResumeThread(created.Thread) == uint.MaxValue) throw new Win32Exception();
+                        return process;
+                    }
+                    catch
+                    {
+                        process.Dispose();
+                        throw;
+                    }
+                }
+                finally
+                {
+                    CloseHandle(created.Thread);
+                    CloseHandle(created.Process);
+                }
+            }
+            finally { DeleteProcThreadAttributeList(attributes); }
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(values);
+            Marshal.FreeHGlobal(attributes);
+        }
+    }
+
+    private static void AppendArgument(StringBuilder commandLine, string argument)
+    {
+        commandLine.Append(' ');
+        if (argument.Length != 0 && !argument.Any(character => char.IsWhiteSpace(character) || character == '"'))
+        {
+            commandLine.Append(argument);
+            return;
+        }
+
+        commandLine.Append('"');
+        int slashes = 0;
+        foreach (char character in argument)
+        {
+            if (character == '\\')
+            {
+                slashes++;
+                continue;
+            }
+            commandLine.Append('\\', character == '"' ? slashes * 2 + 1 : slashes).Append(character);
+            slashes = 0;
+        }
+        commandLine.Append('\\', slashes * 2).Append('"');
     }
 
     public void Dispose()
     {
-        nint handle = Interlocked.Exchange(ref _handle, 0);
-        if (handle != 0)
-            CloseHandle(handle);
+        _job.Dispose();
+        try { StandardInput.Dispose(); }
+        finally
+        {
+            StandardOutput.Dispose();
+            StandardError.Dispose();
+            Process.Dispose();
+            nint desktop = Interlocked.Exchange(ref _desktop, 0);
+            if (desktop != 0) CloseDesktop(desktop);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct StartupInfo
+    {
+        public uint Size;
+        public nint Reserved;
+        public string Desktop;
+        public nint Title;
+        public uint X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
+        public ushort ShowWindow, ReservedSize;
+        public nint ReservedData, Input, Output, Error;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx
+    {
+        public StartupInfo StartupInfo;
+        public nint Attributes;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInformation
+    {
+        public nint Process, Thread;
+        public int ProcessId, ThreadId;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -105,16 +284,51 @@ internal sealed class SilentProcessJob : IDisposable
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint CreateJobObjectW(nint jobAttributes, string? name);
+    private static extern SafeFileHandle CreateJobObjectW(nint jobAttributes, string? name);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetInformationJobObject(nint job, int infoClass,
+    private static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass,
         in JobObjectExtendedLimitInformation info, uint length);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool AssignProcessToJobObject(nint job, nint process);
+    private static extern bool InitializeProcThreadAttributeList(nint list, int count, uint flags, ref nuint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, nint value,
+        nuint size, nint previousValue, nint returnSize);
+
+    [DllImport("kernel32.dll")]
+    private static extern void DeleteProcThreadAttributeList(nint list);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(string? application, StringBuilder commandLine, nint processAttributes,
+        nint threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, string environment,
+        string? currentDirectory, in StartupInfoEx startupInfo, out ProcessInformation processInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(nint thread);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint GetThreadDesktop(uint thread);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetThreadDesktop(nint desktop);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern nint CreateDesktopW(string name, nint device, nint deviceMode, uint flags,
+        uint desiredAccess, nint attributes);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseDesktop(nint desktop);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

@@ -53,7 +53,6 @@ internal static class CodexUsageSource
         {
             WorkingDirectory = Path.GetTempPath()
         };
-        SilentProcessJob.ConfigureHidden(startInfo);
         foreach (var argument in ServerArguments) startInfo.ArgumentList.Add(argument);
         return startInfo;
     }
@@ -61,18 +60,14 @@ internal static class CodexUsageSource
     internal static async Task<UsageReading> ReadFromProcessAsync(ProcessStartInfo startInfo,
         TimeSpan? timeout = null)
     {
-        SilentProcessJob.ConfigureHidden(startInfo);
-        startInfo.RedirectStandardInput = true;
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
         startInfo.StandardInputEncoding = new UTF8Encoding(false);
         startInfo.StandardOutputEncoding = Encoding.UTF8;
         using var cancellation = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(20));
         var token = cancellation.Token;
-        using var process = Process.Start(startInfo) ?? throw new Win32Exception();
-        using var job = SilentProcessJob.Attach(process);
+        using var job = SilentProcessJob.Start(startInfo);
+        var process = job.Process;
         // Drain diagnostics without retaining credentials or allowing a full stderr pipe to block RPC.
-        var diagnostics = process.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
+        var diagnostics = job.StandardError.BaseStream.CopyToAsync(Stream.Null, token);
         try
         {
             await SendAsync(new { id = 1, method = "initialize", @params = new {
@@ -86,7 +81,7 @@ internal static class CodexUsageSource
         }
         finally
         {
-            process.StandardInput.Close();
+            job.StandardInput.Close();
             using var shutdown = new CancellationTokenSource(TimeSpan.FromSeconds(2));
             try { await process.WaitForExitAsync(shutdown.Token); }
             catch (OperationCanceledException)
@@ -103,13 +98,13 @@ internal static class CodexUsageSource
 
         async Task SendAsync<T>(T message)
         {
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(), token);
-            await process.StandardInput.FlushAsync(token);
+            await job.StandardInput.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(), token);
+            await job.StandardInput.FlushAsync(token);
         }
 
         async Task<JsonElement> ReadResponseAsync(int id)
         {
-            while (await process.StandardOutput.ReadLineAsync(token) is { } line)
+            while (await job.StandardOutput.ReadLineAsync(token).AsTask().WaitAsync(token) is { } line)
             {
                 using var document = JsonDocument.Parse(line);
                 var message = document.RootElement;

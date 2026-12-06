@@ -228,38 +228,21 @@ internal static class ProviderTests
             "Gemini must appear right after Claude and Codex by default");
         Check(AntigravityUsageSource.UsageArguments.SequenceEqual(["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"]),
             "Gemini must query agy's non-interactive /usage command");
-        var agyStart = AntigravityUsageSource.CreateStartInfo("agy.exe", "agy.log");
-        Check(agyStart.CreateNoWindow && !agyStart.UseShellExecute
-            && agyStart.WindowStyle == System.Diagnostics.ProcessWindowStyle.Hidden
-            && agyStart.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true",
-            "Gemini must launch agy hidden with AGY_CLI_DISABLE_AUTO_UPDATE=true to prevent updater console flashes");
         var claudeStart = UsageSources.CreateClaudeRefreshStartInfo();
-        Check(claudeStart.CreateNoWindow && !claudeStart.UseShellExecute && claudeStart.RedirectStandardInput
-            && claudeStart.WindowStyle == System.Diagnostics.ProcessWindowStyle.Hidden
-            && claudeStart.Environment["DISABLE_AUTOUPDATER"] == "1"
+        Check(claudeStart.Environment["DISABLE_AUTOUPDATER"] == "1"
             && claudeStart.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1",
-            "Claude refresh must run hidden with auto-updater and nonessential traffic disabled");
+            "Claude refresh must disable the auto-updater and nonessential traffic");
         var codexStart = CodexUsageSource.CreateStartInfo("codex.exe");
-        Check(codexStart.CreateNoWindow && !codexStart.UseShellExecute
-            && codexStart.WindowStyle == System.Diagnostics.ProcessWindowStyle.Hidden
-            && codexStart.ArgumentList.SequenceEqual(["-c", "check_for_update_on_startup=false", "app-server"]),
-            "Codex must run hidden with startup update checks disabled");
+        Check(codexStart.ArgumentList.SequenceEqual(["-c", "check_for_update_on_startup=false", "app-server"]),
+            "Codex must disable startup update checks");
         {
-            var probeInfo = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "--fake-spawn-child")
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            SilentProcessJob.ConfigureHidden(probeInfo);
-            using var probe = System.Diagnostics.Process.Start(probeInfo)!;
-            using var job = SilentProcessJob.Attach(probe);
-            Check(job is not null, "SilentProcessJob must attach to background CLI processes");
-            await probe.StandardInput.WriteLineAsync("go");
-            probe.StandardInput.Close();
-            string outcome = (await probe.StandardOutput.ReadToEndAsync()).Trim();
-            await probe.WaitForExitAsync();
-            Check(outcome == "BLOCKED", $"SilentProcessJob must block child process creation, got '{outcome}'");
+            var probeInfo = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "--fake-spawn-child");
+            using var job = SilentProcessJob.Start(probeInfo);
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            string outcome = (await job.StandardOutput.ReadToEndAsync(deadline.Token).WaitAsync(deadline.Token)).Trim();
+            await job.Process.WaitForExitAsync(deadline.Token);
+            Check(outcome == "BLOCKED" && job.Process.ExitCode == 0,
+                $"The CLI must start without a console on its own desktop and be unable to spawn a child, got '{outcome}'");
         }
         string agyUsage = """
         {"conversation_id":"","status":"SUCCESS","response":"...","num_turns":0,

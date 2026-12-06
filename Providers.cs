@@ -197,9 +197,10 @@ internal static class Providers
             if (windows.Error is null) return windows;
         }
 
-        var wsl = await ReadOpenCodeCliAsync("wsl.exe",
+        var wsl = await ReadOpenCodeCliAsync(FindWslExecutable(),
             ["-d", OpenCodeDistribution, "--", "bash", "-c",
-                $"exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"], "OpenCode en WSL");
+                $"OPENCODE_DISABLE_AUTOUPDATE=1 exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"],
+            "OpenCode en WSL", wsl: true);
         if (wsl.Error is null) return wsl;
         if (wsl.Error == OpenCodeNotInstalledWsl)
             return windows ?? new([], "OpenCode no está instalado en Windows ni en WSL");
@@ -226,8 +227,21 @@ internal static class Providers
         return null;
     }
 
+    internal static string FindWslExecutable()
+    {
+        // The System32 launcher can spawn a second wsl.exe, which the single-process job blocks.
+        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WSL", "wsl.exe");
+        if (File.Exists(installed)) return installed;
+
+        var packaged = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "WindowsApps", "MicrosoftCorporationII.WindowsSubsystemForLinux_8wekyb3d8bbwe", "wsl.exe");
+        if (File.Exists(packaged)) return packaged;
+
+        return Path.Combine(Environment.SystemDirectory, "wsl.exe");
+    }
+
     private static async Task<ProviderReading> ReadOpenCodeCliAsync(string executable, string[] arguments,
-        string source)
+        string source, bool wsl = false)
     {
         try
         {
@@ -237,7 +251,7 @@ internal static class Providers
         }
         catch (Win32Exception error)
         {
-            return new([], error.NativeErrorCode is 2 or 3 && executable == "wsl.exe"
+            return new([], error.NativeErrorCode is 2 or 3 && wsl
                 ? OpenCodeNotInstalledWsl
                 : $"No se pudo ejecutar {source}");
         }
@@ -247,7 +261,7 @@ internal static class Providers
         }
         catch (OpenCodeExitException error)
         {
-            return new([], OpenCodeExitError(source, executable == "wsl.exe", error.ExitCode));
+            return new([], OpenCodeExitError(source, wsl, error.ExitCode));
         }
         catch (Exception error) when (error is JsonException or FormatException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
@@ -266,26 +280,23 @@ internal static class Providers
 
     internal static async Task<string> RunOpenCodeAsync(string executable, string[] arguments)
     {
-        var startInfo = new ProcessStartInfo(executable)
-        {
-            CreateNoWindow = true,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
+        var startInfo = new ProcessStartInfo(executable);
+        startInfo.Environment["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
 
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
 
-        using var process = Process.Start(startInfo) ?? throw new Win32Exception();
+        using var job = SilentProcessJob.Start(startInfo);
+        var process = job.Process;
+        job.StandardInput.Close();
         using var timeout = new CancellationTokenSource(OpenCodeTimeout);
 
         // Hay que vaciar las dos tuberías a la vez: si una se llena, el proceso se queda bloqueado.
-        var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-        var errors = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
+        var output = job.StandardOutput.ReadToEndAsync(timeout.Token);
+        var errors = job.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
         try
         {
-            await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token));
+            await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token)).WaitAsync(timeout.Token);
         }
         catch (OperationCanceledException)
         {

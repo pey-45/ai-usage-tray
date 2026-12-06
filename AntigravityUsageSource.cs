@@ -62,10 +62,6 @@ internal static class AntigravityUsageSource
         {
             WorkingDirectory = Path.GetTempPath()
         };
-        SilentProcessJob.ConfigureHidden(startInfo);
-        // Prevent agy from spawning detached background auto-updater child processes,
-        // which flash visible Windows Terminal / console windows on the desktop every 15 minutes.
-        startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
         foreach (var argument in UsageArguments) startInfo.ArgumentList.Add(argument);
         startInfo.ArgumentList.Add("--log-file");
         startInfo.ArgumentList.Add(logFilePath);
@@ -75,11 +71,8 @@ internal static class AntigravityUsageSource
     internal static async Task<ProviderReading> ReadFromProcessAsync(ProcessStartInfo startInfo, TimeSpan? timeout = null,
         string? logFilePath = null)
     {
-        SilentProcessJob.ConfigureHidden(startInfo);
+        // Avoid starting the updater even though the job would block its child process.
         startInfo.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
-        startInfo.RedirectStandardInput = true;
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
         startInfo.StandardOutputEncoding = Encoding.UTF8;
         startInfo.StandardErrorEncoding = Encoding.UTF8;
 
@@ -93,12 +86,12 @@ internal static class AntigravityUsageSource
         }
 
         using var deadline = new CancellationTokenSource(timeout ?? DefaultTimeout);
-        using var process = Process.Start(startInfo) ?? throw new Win32Exception();
-        using var job = SilentProcessJob.Attach(process);
-        process.StandardInput.Close();
+        using var job = SilentProcessJob.Start(startInfo);
+        var process = job.Process;
+        job.StandardInput.Close();
 
-        var outputTask = process.StandardOutput.ReadToEndAsync(deadline.Token);
-        var errorTask = process.StandardError.ReadToEndAsync(deadline.Token);
+        var outputTask = job.StandardOutput.ReadToEndAsync(deadline.Token);
+        var errorTask = job.StandardError.ReadToEndAsync(deadline.Token);
         var logTask = logOffset is null ? Task.FromResult(false)
             : WatchInteractiveAsync(logFilePath!, logOffset.Value, process, deadline.Token);
 

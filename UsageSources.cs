@@ -107,11 +107,7 @@ internal static class UsageSources
         var startInfo = new ProcessStartInfo(fileName)
         {
             WorkingDirectory = Path.GetTempPath(),
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
         };
-        SilentProcessJob.ConfigureHidden(startInfo);
         startInfo.ArgumentList.Add("auth");
         startInfo.ArgumentList.Add("status");
         startInfo.Environment["DISABLE_AUTOUPDATER"] = "1";
@@ -123,27 +119,27 @@ internal static class UsageSources
     {
         var startInfo = CreateClaudeRefreshStartInfo();
 
-        Process process;
+        SilentProcessJob job;
         try
         {
-            process = Process.Start(startInfo) ?? throw new Win32Exception();
+            job = SilentProcessJob.Start(startInfo);
         }
         catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3)
         {
             startInfo.FileName = Path.Combine(Profile, ".local", "bin", "claude.exe");
-            process = Process.Start(startInfo) ?? throw new Win32Exception();
+            job = SilentProcessJob.Start(startInfo);
         }
 
-        using (process)
-        using (var job = SilentProcessJob.Attach(process))
+        using (job)
         using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
         {
-            process.StandardInput.Close();
+            var process = job.Process;
+            job.StandardInput.Close();
             try
             {
                 await Task.WhenAll(
-                    process.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
-                    process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+                    job.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
+                    job.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
                     process.WaitForExitAsync(timeout.Token)).WaitAsync(timeout.Token);
             }
             catch (OperationCanceledException)

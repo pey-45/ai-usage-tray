@@ -1,15 +1,26 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using UsageTray;
 
 if (args.FirstOrDefault() == "--fake-spawn-child")
 {
-    await Console.In.ReadLineAsync();
+    var desktopName = new StringBuilder(128);
+    if (NativeProbe.GetConsoleWindow() != 0
+        || !NativeProbe.GetUserObjectInformationW(NativeProbe.GetThreadDesktop(NativeProbe.GetCurrentThreadId()),
+            2, desktopName, (uint)desktopName.Capacity * sizeof(char), out _)
+        || !desktopName.ToString().StartsWith("UsageTray-", StringComparison.Ordinal))
+    {
+        Console.WriteLine("WRONG_DESKTOP_OR_CONSOLE");
+        Environment.ExitCode = 1;
+        return;
+    }
+
     try
     {
         using var child = Process.Start(new ProcessStartInfo("cmd.exe", "/c exit 0")
         {
-            CreateNoWindow = true,
             UseShellExecute = false
         });
         child?.WaitForExit(5000);
@@ -136,3 +147,20 @@ foreach (var mode in new[] { "eof", "error", "hang" })
 Console.WriteLine("OK: windows, model selection, handshake, notifications, stderr, EOF, RPC errors and timeout.");
 await ProviderTests.RunAsync();
 WidgetTests.Run();
+
+internal static class NativeProbe
+{
+    [DllImport("kernel32.dll")]
+    internal static extern nint GetConsoleWindow();
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetThreadDesktop(uint threadId);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetUserObjectInformationW(nint handle, int index, StringBuilder value,
+        uint size, out uint required);
+}
