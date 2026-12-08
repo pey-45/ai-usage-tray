@@ -6,86 +6,70 @@ using System.Text.Json;
 
 namespace UsageTray;
 
-internal sealed record UsageWindow(double Percent, DateTimeOffset? ResetAt);
-
-internal sealed record UsageReading(
-    UsageWindow? Session = null,
-    UsageWindow? Week = null,
-    DateTimeOffset? Timestamp = null,
-    ProviderError? Error = null,
-    DateTimeOffset? RetryAt = null);
-
 internal static class UsageSources
 {
     private static readonly string Profile = Environment.GetEnvironmentVariable("USERPROFILE")
         ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static readonly HttpClient ClaudeClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
-    public static async Task<UsageReading> ReadClaudeAsync()
+    public static async Task<ProviderReading> ReadClaudeAsync()
     {
         string path = Path.Combine(Profile, ".claude", ".credentials.json");
 
         try
         {
+            // Renueva si el token ya caducó y, si no, una sola vez tras un 401.
             var credentials = await ReadClaudeCredentialsAsync(path);
             bool refreshed = credentials.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (refreshed)
-            {
-                await RefreshClaudeCredentialsAsync();
-                credentials = await ReadClaudeCredentialsAsync(path);
-            }
+                credentials = await RefreshAndReadAsync();
 
             var usage = await RequestClaudeUsageAsync(credentials.Token);
-            if (usage is not null)
-                return usage;
+            if (usage is null && !refreshed)
+                usage = await RequestClaudeUsageAsync((await RefreshAndReadAsync()).Token);
 
-            if (!refreshed)
+            return usage ?? new([], new(ErrorCode.SessionExpired));
+
+            async Task<(string Token, long ExpiresAt)> RefreshAndReadAsync()
             {
                 await RefreshClaudeCredentialsAsync();
-                credentials = await ReadClaudeCredentialsAsync(path);
-                usage = await RequestClaudeUsageAsync(credentials.Token);
+                return await ReadClaudeCredentialsAsync(path);
             }
-
-            return usage ?? new(Error: new(ErrorCode.SessionExpired));
         }
-        catch (FileNotFoundException)
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
-            return new(Error: new(ErrorCode.SessionNotStarted, SourceKey.ClaudeCode));
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return new(Error: new(ErrorCode.SessionNotStarted, SourceKey.ClaudeCode));
+            return new([], new(ErrorCode.SessionNotStarted, SourceKey.ClaudeCode));
         }
         catch (UnauthorizedAccessException)
         {
-            return new(Error: new(ErrorCode.NoPermissionRead));
+            return new([], new(ErrorCode.NoPermissionRead));
         }
         catch (IOException)
         {
-            return new(Error: new(ErrorCode.CredentialsLocked));
+            return new([], new(ErrorCode.CredentialsLocked));
         }
         catch (Win32Exception)
         {
-            return new(Error: new(ErrorCode.NotInstalled, SourceKey.ClaudeCode));
+            return new([], new(ErrorCode.NotInstalled, SourceKey.ClaudeCode));
         }
         catch (TimeoutException)
         {
-            return new(Error: new(ErrorCode.Timeout, SourceKey.ClaudeCode));
+            return new([], new(ErrorCode.Timeout, SourceKey.ClaudeCode));
         }
         catch (OperationCanceledException)
         {
-            return new(Error: new(ErrorCode.ServerTimeout));
+            return new([], new(ErrorCode.ServerTimeout));
         }
         catch (HttpRequestException error)
         {
-            return new(Error: error.StatusCode is { } status
+            return new([], error.StatusCode is { } status
                 ? new(ErrorCode.HttpError, Status: (int)status)
                 : new(ErrorCode.NoConnection));
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException)
         {
-            return new(Error: new(ErrorCode.Unrecognized, SourceKey.Claude));
+            return new([], new(ErrorCode.Unrecognized, SourceKey.Claude));
         }
     }
 
@@ -101,9 +85,9 @@ internal static class UsageSources
         return (token, oauth.GetProperty("expiresAt").GetInt64());
     }
 
-    internal static ProcessStartInfo CreateClaudeRefreshStartInfo(string fileName = "claude.exe")
+    internal static ProcessStartInfo CreateClaudeRefreshStartInfo()
     {
-        var startInfo = new ProcessStartInfo(fileName)
+        var startInfo = new ProcessStartInfo("claude.exe")
         {
             WorkingDirectory = Path.GetTempPath(),
         };
@@ -145,15 +129,13 @@ internal static class UsageSources
             }
             catch (OperationCanceledException)
             {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { } // Puede haber terminado al vencer el plazo.
-                catch (Win32Exception) { }
+                SilentProcessJob.Kill(process);
                 throw new TimeoutException();
             }
         }
     }
 
-    private static async Task<UsageReading?> RequestClaudeUsageAsync(string token)
+    private static async Task<ProviderReading?> RequestClaudeUsageAsync(string token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -171,24 +153,28 @@ internal static class UsageSources
             var retryAt = retryAfter?.Delta is { } delay
                 ? now + delay
                 : retryAfter?.Date ?? now.AddMinutes(15);
-            return new(Error: new(ErrorCode.Limited, SourceKey.Claude, RetryAt: retryAt), RetryAt: retryAt);
+            return new([], new(ErrorCode.Limited, SourceKey.Claude, RetryAt: retryAt), retryAt);
         }
 
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync();
         using var json = await JsonDocument.ParseAsync(stream);
-        return new(ReadClaudeWindow(json.RootElement, "five_hour"),
-            ReadClaudeWindow(json.RootElement, "seven_day"));
+        var metrics = new List<UsageMetric>();
+        if (ReadClaudeWindow(json.RootElement, "five_hour", MetricWindow.Session) is { } session)
+            metrics.Add(session);
+        if (ReadClaudeWindow(json.RootElement, "seven_day", MetricWindow.Weekly) is { } week)
+            metrics.Add(week);
+        return new(metrics);
     }
 
-    private static UsageWindow? ReadClaudeWindow(JsonElement root, string name)
+    private static UsageMetric? ReadClaudeWindow(JsonElement root, string name, string windowKey)
     {
         var window = root.GetProperty(name);
         if (window.ValueKind == JsonValueKind.Null)
             return null;
 
         var reset = window.GetProperty("resets_at");
-        return new(window.GetProperty("utilization").GetDouble(),
+        return Providers.Percentage(windowKey, window.GetProperty("utilization").GetDouble(),
             reset.ValueKind == JsonValueKind.Null ? null : reset.GetDateTimeOffset());
     }
 

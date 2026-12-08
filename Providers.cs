@@ -5,8 +5,7 @@ using System.Text.Json.Serialization;
 
 namespace UsageTray;
 
-internal sealed record ProviderDefinition(string Id, string Name, string Initials, bool NeedsKey,
-    string? IconPrefix = null);
+internal sealed record ProviderDefinition(string Id, string Name, string Initials, string? IconPrefix = null);
 
 internal sealed record UsageMetric(string Window, double? Percent = null, DateTimeOffset? ResetAt = null,
     bool ShowInWidget = true, string? LabelKey = null)
@@ -241,10 +240,10 @@ internal static class ProviderSettings
 internal static class Providers
 {
     public static readonly ProviderDefinition[] All = [
-        new("claude", "Claude", "Cl", false, "claude"),
-        new("codex", "Codex", "Cx", false, "codex"),
-        new("gemini", "Antigravity", "Ag", false, "antigravity"),
-        new("opencode", "OpenCode Go", "Go", false, "opencode")
+        new("claude", "Claude", "Cl", "claude"),
+        new("codex", "Codex", "Cx", "codex"),
+        new("gemini", "Antigravity", "Ag", "antigravity"),
+        new("opencode", "OpenCode Go", "Go", "opencode")
     ];
 
     // El CLI de OpenCode consulta los límites con su propia sesión.
@@ -256,20 +255,24 @@ internal static class Providers
     {
         try
         {
-            if (definition.Id == "claude") return FromWindows(await UsageSources.ReadClaudeAsync());
-            if (definition.Id == "codex") return FromWindows(await CodexUsageSource.ReadAsync());
+            if (definition.Id == "claude") return await UsageSources.ReadClaudeAsync();
+            if (definition.Id == "codex") return await CodexUsageSource.ReadAsync();
             if (definition.Id == "gemini") return await AntigravityUsageSource.ReadAsync();
-            if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
-                && DemoReading(definition.Id, DateTimeOffset.UtcNow) is { } demo) return demo;
-            if (definition.Id == "opencode") return await ReadOpenCodeLocalAsync();
-            throw new ArgumentException("Proveedor desconocido.");
+            if (definition.Id == "opencode")
+            {
+                if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1")
+                    return DemoReading(DateTimeOffset.UtcNow);
+                return await ReadOpenCodeLocalAsync();
+            }
+
+            return new([], new(ErrorCode.UnrecognizedProvider));
         }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
                                       or FormatException or ArgumentException or OverflowException)
         { return new([], new(ErrorCode.UnrecognizedProvider)); }
     }
 
-    public static async Task<ProviderReading> ReadOpenCodeLocalAsync()
+    private static async Task<ProviderReading> ReadOpenCodeLocalAsync()
     {
         ProviderReading? windows = null;
         if (FindOpenCodeExecutable() is { } executable)
@@ -282,7 +285,7 @@ internal static class Providers
         var wsl = await ReadOpenCodeCliAsync(FindWslExecutable(),
             ["-d", OpenCodeDistribution, "--", "bash", "-c",
                 $"OPENCODE_DISABLE_AUTOUPDATE=1 exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"],
-            SourceKey.OpenCodeWsl, wsl: true);
+            SourceKey.OpenCodeWsl);
         if (wsl.Error is null) return wsl;
         if (wsl.Error.Code == ErrorCode.OpenCodeNotInstalledWsl)
             return windows ?? new([], new(ErrorCode.OpenCodeNotInstalled));
@@ -309,7 +312,7 @@ internal static class Providers
         return null;
     }
 
-    internal static string FindWslExecutable()
+    private static string FindWslExecutable()
     {
         // The System32 launcher can spawn a second wsl.exe, which the single-process job blocks.
         var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WSL", "wsl.exe");
@@ -323,7 +326,7 @@ internal static class Providers
     }
 
     private static async Task<ProviderReading> ReadOpenCodeCliAsync(string executable, string[] arguments,
-        string source, bool wsl = false)
+        string source)
     {
         try
         {
@@ -333,7 +336,7 @@ internal static class Providers
         }
         catch (Win32Exception error)
         {
-            return new([], error.NativeErrorCode is 2 or 3 && wsl
+            return new([], error.NativeErrorCode is 2 or 3 && source == SourceKey.OpenCodeWsl
                 ? new(ErrorCode.OpenCodeNotInstalledWsl)
                 : new(ErrorCode.CannotRun, source));
         }
@@ -343,7 +346,7 @@ internal static class Providers
         }
         catch (OpenCodeExitException error)
         {
-            return new([], OpenCodeExitError(source, wsl, error.ExitCode));
+            return new([], OpenCodeExitError(source, error.ExitCode));
         }
         catch (Exception error) when (error is JsonException or FormatException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
@@ -357,8 +360,8 @@ internal static class Providers
     }
 
     // En WSL, bash sale con 127 cuando no encuentra el CLI de OpenCode.
-    internal static ProviderError OpenCodeExitError(string source, bool wsl, int exitCode) =>
-        exitCode == 127 && wsl
+    internal static ProviderError OpenCodeExitError(string source, int exitCode) =>
+        exitCode == 127 && source == SourceKey.OpenCodeWsl
             ? new(ErrorCode.OpenCodeNotInstalledWsl)
             : new(ErrorCode.NoLimits, source);
 
@@ -384,9 +387,7 @@ internal static class Providers
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { } // Puede haber terminado al vencer el plazo.
-            catch (Win32Exception) { }
+            SilentProcessJob.Kill(process);
             throw new TimeoutException();
         }
 
@@ -396,23 +397,11 @@ internal static class Providers
         return output.Result;
     }
 
-    private static ProviderReading? DemoReading(string id, DateTimeOffset now) => id switch
-    {
-        "opencode" => new([
-            Percentage(MetricWindow.Session, 91, now.AddHours(2)),
-            Percentage(MetricWindow.Weekly, 78, now.AddDays(3)),
-            Percentage(MetricWindow.Monthly, 36, now.AddDays(12))
-        ], IsDemo: true),
-        _ => null
-    };
-
-    internal static ProviderReading FromWindows(UsageReading reading)
-    {
-        var metrics = new List<UsageMetric>();
-        if (reading.Session is { } session) metrics.Add(Percentage(MetricWindow.Session, session.Percent, session.ResetAt));
-        if (reading.Week is { } week) metrics.Add(Percentage(MetricWindow.Weekly, week.Percent, week.ResetAt));
-        return new(metrics, reading.Error, reading.RetryAt);
-    }
+    private static ProviderReading DemoReading(DateTimeOffset now) => new([
+        Percentage(MetricWindow.Session, 91, now.AddHours(2)),
+        Percentage(MetricWindow.Weekly, 78, now.AddDays(3)),
+        Percentage(MetricWindow.Monthly, 36, now.AddDays(12))
+    ], IsDemo: true);
 
     internal static ProviderReading ParseOpenCode(JsonElement root)
     {
@@ -439,7 +428,7 @@ internal static class Providers
             : new(metrics);
     }
 
-    private static UsageMetric Percentage(string window, double percent, DateTimeOffset? reset) =>
+    internal static UsageMetric Percentage(string window, double percent, DateTimeOffset? reset) =>
         double.IsFinite(percent) && percent >= 0 && percent <= 100
             ? new(window, percent, reset)
             : throw new FormatException("Porcentaje inválido.");

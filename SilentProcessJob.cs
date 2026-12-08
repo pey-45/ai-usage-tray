@@ -86,6 +86,13 @@ internal sealed class SilentProcessJob : IDisposable
         }
     }
 
+    internal static void Kill(Process process)
+    {
+        try { process.Kill(entireProcessTree: true); }
+        catch (InvalidOperationException) { } // Puede haber terminado al vencer el plazo.
+        catch (Win32Exception) { }
+    }
+
     private static void ConfigureJob(SafeFileHandle job)
     {
         var limits = new JobObjectExtendedLimitInformation

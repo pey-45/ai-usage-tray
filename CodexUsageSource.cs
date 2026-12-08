@@ -8,42 +8,42 @@ namespace UsageTray;
 
 internal static class CodexUsageSource
 {
-    internal static readonly string[] ServerArguments = ["-c", "check_for_update_on_startup=false", "app-server"];
+    private static readonly string[] ServerArguments = ["-c", "check_for_update_on_startup=false", "app-server"];
 
-    public static async Task<UsageReading> ReadAsync()
+    public static async Task<ProviderReading> ReadAsync()
     {
         try
         {
             var executable = FindExecutable();
             if (executable is null)
-                return new(Error: new(ErrorCode.NotInstalled, SourceKey.Codex));
+                return new([], new(ErrorCode.NotInstalled, SourceKey.Codex));
 
             return await ReadFromProcessAsync(CreateStartInfo(executable));
         }
         catch (OperationCanceledException)
         {
-            return new(Error: new(ErrorCode.Timeout, SourceKey.Codex));
+            return new([], new(ErrorCode.Timeout, SourceKey.Codex));
         }
         catch (Win32Exception)
         {
-            return new(Error: new(ErrorCode.CannotRun, SourceKey.Codex));
+            return new([], new(ErrorCode.CannotRun, SourceKey.Codex));
         }
         catch (UnauthorizedAccessException)
         {
-            return new(Error: new(ErrorCode.NoPermission, SourceKey.Codex));
+            return new([], new(ErrorCode.NoPermission, SourceKey.Codex));
         }
         catch (IOException)
         {
-            return new(Error: new(ErrorCode.ConnectionClosed, SourceKey.Codex));
+            return new([], new(ErrorCode.ConnectionClosed, SourceKey.Codex));
         }
         catch (CodexRpcException)
         {
-            return new(Error: new(ErrorCode.QueryRejected, SourceKey.Codex));
+            return new([], new(ErrorCode.QueryRejected, SourceKey.Codex));
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
         {
-            return new(Error: new(ErrorCode.Unrecognized, SourceKey.Codex));
+            return new([], new(ErrorCode.Unrecognized, SourceKey.Codex));
         }
     }
 
@@ -57,7 +57,7 @@ internal static class CodexUsageSource
         return startInfo;
     }
 
-    internal static async Task<UsageReading> ReadFromProcessAsync(ProcessStartInfo startInfo,
+    internal static async Task<ProviderReading> ReadFromProcessAsync(ProcessStartInfo startInfo,
         TimeSpan? timeout = null)
     {
         startInfo.StandardInputEncoding = new UTF8Encoding(false);
@@ -86,9 +86,7 @@ internal static class CodexUsageSource
             try { await process.WaitForExitAsync(shutdown.Token); }
             catch (OperationCanceledException)
             {
-                try { process.Kill(entireProcessTree: true); }
-                catch (InvalidOperationException) { }
-                catch (Win32Exception) { }
+                SilentProcessJob.Kill(process);
             }
             await cancellation.CancelAsync();
             try { await diagnostics; }
@@ -119,7 +117,7 @@ internal static class CodexUsageSource
         }
     }
 
-    internal static UsageReading ParseLimits(JsonElement result, DateTimeOffset now)
+    internal static ProviderReading ParseLimits(JsonElement result, DateTimeOffset now)
     {
         JsonElement limits;
         if (result.TryGetProperty("rateLimitsByLimitId", out var buckets)
@@ -128,23 +126,32 @@ internal static class CodexUsageSource
         else
             limits = result.GetProperty("rateLimits");
 
-        UsageWindow? session = null, week = null;
+        UsageMetric? session = null, week = null;
         foreach (var name in new[] { "primary", "secondary" })
         {
             if (!limits.TryGetProperty(name, out var window) || window.ValueKind == JsonValueKind.Null)
                 continue;
-            var duration = window.GetProperty("windowDurationMins").GetInt32();
-            if (duration is not (300 or 10080))
-                continue;
+            switch (window.GetProperty("windowDurationMins").GetInt32())
+            {
+                case 300: session = ReadWindow(window, MetricWindow.Session); break;
+                case 10080: week = ReadWindow(window, MetricWindow.Weekly); break;
+            }
+        }
+
+        var metrics = new List<UsageMetric>();
+        if (session is { } sessionReading) metrics.Add(sessionReading);
+        if (week is { } weekReading) metrics.Add(weekReading);
+        return metrics.Count == 0
+            ? new([], new(ErrorCode.CodexNoLimits))
+            : new(metrics);
+
+        UsageMetric ReadWindow(JsonElement window, string windowKey)
+        {
             DateTimeOffset? resetAt = window.TryGetProperty("resetsAt", out var reset)
                 && reset.ValueKind != JsonValueKind.Null ? DateTimeOffset.FromUnixTimeSeconds(reset.GetInt64()) : null;
-            var reading = new UsageWindow(resetAt <= now ? 0 : window.GetProperty("usedPercent").GetDouble(), resetAt);
-            if (duration == 300) session = reading;
-            else week = reading;
+            return Providers.Percentage(windowKey,
+                resetAt <= now ? 0 : window.GetProperty("usedPercent").GetDouble(), resetAt);
         }
-        return session is null && week is null
-            ? new(Error: new(ErrorCode.CodexNoLimits))
-            : new(session, week, now);
     }
 
     private static string? FindExecutable()

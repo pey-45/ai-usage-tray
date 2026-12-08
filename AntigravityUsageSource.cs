@@ -110,7 +110,7 @@ internal static class AntigravityUsageSource
         }
         catch (OperationCanceledException)
         {
-            KillTree(process);
+            SilentProcessJob.Kill(process);
             throw;
         }
     }
@@ -143,7 +143,7 @@ internal static class AntigravityUsageSource
                     string text = tail + Encoding.UTF8.GetString(buffer, 0, read);
                     if (text.Contains(marker, StringComparison.OrdinalIgnoreCase))
                     {
-                        KillTree(process);
+                        SilentProcessJob.Kill(process);
                         return true;
                     }
                     // Keep a small overlap so the marker can be split between two reads of this same file.
@@ -159,14 +159,6 @@ internal static class AntigravityUsageSource
         }
     }
 
-    private static void KillTree(Process process)
-    {
-        if (process.HasExited) return;
-        try { process.Kill(entireProcessTree: true); }
-        catch (InvalidOperationException) { }
-        catch (Win32Exception) { }
-    }
-
     private static bool IsNetworkFailure(string text) =>
         text.Contains("dial tcp", StringComparison.OrdinalIgnoreCase)
         || text.Contains("no such host", StringComparison.OrdinalIgnoreCase)
@@ -176,7 +168,7 @@ internal static class AntigravityUsageSource
         || text.Contains("tls handshake", StringComparison.OrdinalIgnoreCase)
         || text.Contains("connection reset", StringComparison.OrdinalIgnoreCase);
 
-    public static string? FindAgyExecutable()
+    private static string? FindAgyExecutable()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
@@ -191,10 +183,10 @@ internal static class AntigravityUsageSource
     }
 
     internal static ProviderReading DemoReading(DateTimeOffset now) => new([
-        Metric(MetricWindow.Session, "gemini-session", 8, now.AddHours(3).AddMinutes(59), showInWidget: true),
-        Metric(MetricWindow.Weekly, "gemini-weekly", 4, now.AddDays(6).AddHours(13), showInWidget: true),
-        Metric(MetricWindow.PartnerSession, "partner-session", 5, now.AddHours(4).AddMinutes(23), showInWidget: false),
-        Metric(MetricWindow.PartnerWeekly, "partner-weekly", 8, now.AddDays(6).AddHours(13), showInWidget: false)
+        new UsageMetric(MetricWindow.Session, 8, now.AddHours(3).AddMinutes(59), true, "gemini-session"),
+        new UsageMetric(MetricWindow.Weekly, 4, now.AddDays(6).AddHours(13), true, "gemini-weekly"),
+        new UsageMetric(MetricWindow.PartnerSession, 5, now.AddHours(4).AddMinutes(23), false, MetricWindow.PartnerSession),
+        new UsageMetric(MetricWindow.PartnerWeekly, 8, now.AddDays(6).AddHours(13), false, MetricWindow.PartnerWeekly)
     ], IsDemo: true);
 
     /// <summary>Parses the JSON printed by <c>agy -p "/usage" --output-format json</c>.</summary>
@@ -252,13 +244,13 @@ internal static class AntigravityUsageSource
 
         var metrics = new List<UsageMetric>();
         if (gemini5h is { } g5)
-            metrics.Add(Metric(MetricWindow.Session, "gemini-session", g5.UsedPercent, g5.ResetAt, showInWidget: true));
+            metrics.Add(new UsageMetric(MetricWindow.Session, g5.UsedPercent, g5.ResetAt, true, "gemini-session"));
         if (geminiWeekly is { } gw)
-            metrics.Add(Metric(MetricWindow.Weekly, "gemini-weekly", gw.UsedPercent, gw.ResetAt, showInWidget: true));
+            metrics.Add(new UsageMetric(MetricWindow.Weekly, gw.UsedPercent, gw.ResetAt, true, "gemini-weekly"));
         if (partner5h is { } p5)
-            metrics.Add(Metric(MetricWindow.PartnerSession, "partner-session", p5.UsedPercent, p5.ResetAt, showInWidget: false));
+            metrics.Add(new UsageMetric(MetricWindow.PartnerSession, p5.UsedPercent, p5.ResetAt, false, MetricWindow.PartnerSession));
         if (partnerWeekly is { } pw)
-            metrics.Add(Metric(MetricWindow.PartnerWeekly, "partner-weekly", pw.UsedPercent, pw.ResetAt, showInWidget: false));
+            metrics.Add(new UsageMetric(MetricWindow.PartnerWeekly, pw.UsedPercent, pw.ResetAt, false, MetricWindow.PartnerWeekly));
 
         return metrics.Count == 0
             ? new([], new(ErrorCode.NoQuotas, SourceKey.Antigravity))
@@ -270,10 +262,6 @@ internal static class AntigravityUsageSource
 
     private static BucketReading MostConstrained(BucketReading? current, BucketReading next) =>
         current is null || next.UsedPercent > current.UsedPercent ? next : current;
-
-    private static UsageMetric Metric(string window, string labelKey, double usedPercent, DateTimeOffset? resetAt,
-        bool showInWidget) =>
-        new(window, Math.Clamp(usedPercent, 0, 100), resetAt, showInWidget, labelKey);
 
     private sealed record BucketReading(double UsedPercent, DateTimeOffset? ResetAt);
 }

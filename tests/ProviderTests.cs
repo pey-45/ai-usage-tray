@@ -19,8 +19,11 @@ internal static class ProviderTests
         Check(reading.Metrics.Count == 3 && reading.Metrics[0].Label == "Sesión" && reading.Metrics[0].Percent == 30
             && reading.Metrics[1].Label == "Semanal" && reading.Metrics[2].Label == "Mensual" && reading.Metrics[2].ResetAt is null,
             "Go windows, labels or null resets");
-        var fromWindows = Providers.FromWindows(new(new(40, null), new(70, null)));
-        Check(fromWindows.Metrics[0].Label == "Sesión" && fromWindows.Metrics[1].Label == "Semanal",
+        var fromCodex = CodexUsageSource.ParseLimits(JsonDocument.Parse("""
+        {"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":null},
+        "secondary":{"windowDurationMins":10080,"usedPercent":70,"resetsAt":null}}}
+        """).RootElement, DateTimeOffset.UtcNow);
+        Check(fromCodex.Metrics[0].Label == "Sesión" && fromCodex.Metrics[1].Label == "Semanal",
             "Claude/Codex metric labels must use Sesión and Semanal");
         using var absent = JsonDocument.Parse("""{"data":{"go":{}}}""");
         Check(Providers.ParseOpenCode(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
@@ -266,13 +269,13 @@ internal static class ProviderTests
             "Later limited messages must show the date and the local time");
 
         // OpenCode en WSL: bash sale con 127 cuando no encuentra el CLI en $HOME/.opencode/bin.
-        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, wsl: true, exitCode: 127).Message
+        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, exitCode: 127).Message
                 == "OpenCode no está instalado en WSL",
             "Exit 127 from WSL must mean OpenCode is not installed in WSL");
-        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, wsl: true, exitCode: 1).Message
+        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, exitCode: 1).Message
                 == "OpenCode en WSL no devolvió los límites",
             "Other WSL exit codes must stay as missing limits");
-        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWindows, wsl: false, exitCode: 127).Message
+        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWindows, exitCode: 127).Message
                 == "OpenCode en Windows no devolvió los límites",
             "Exit 127 must only mean not installed for WSL");
         Exception? exitFailure = null;

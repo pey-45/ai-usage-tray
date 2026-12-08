@@ -94,7 +94,8 @@ if (args.FirstOrDefault() == "--live")
 {
     var live = await CodexUsageSource.ReadAsync();
     if (live.Error is not null) throw new Exception(live.Error.Message);
-    Console.WriteLine($"Live OK: 5h={live.Session?.Percent}, week={live.Week?.Percent}");
+    Console.WriteLine($"Live OK: 5h={live.Metrics.FirstOrDefault(m => m.Window == MetricWindow.Session)?.Percent}, " +
+        $"week={live.Metrics.FirstOrDefault(m => m.Window == MetricWindow.Weekly)?.Percent}");
     return;
 }
 
@@ -105,33 +106,37 @@ if (args.FirstOrDefault() == "--preview")
 }
 
 var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
-UsageReading Parse(string json) => CodexUsageSource.ParseLimits(JsonDocument.Parse(json).RootElement, now);
+ProviderReading Parse(string json) => CodexUsageSource.ParseLimits(JsonDocument.Parse(json).RootElement, now);
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
 var weeklyOnly = Parse("""
 {"rateLimits":{"primary":{"windowDurationMins":10080,"usedPercent":72,"resetsAt":1800001000},"secondary":null}}
 """);
-Check(weeklyOnly.Session is null && weeklyOnly.Week?.Percent == 72, "Weekly-only bucket mislabeled as session");
+Check(weeklyOnly.Metrics.Count == 1 && weeklyOnly.Metrics[0].Window == MetricWindow.Weekly
+    && weeklyOnly.Metrics[0].Percent == 72, "Weekly-only bucket mislabeled as session");
 var multiple = Parse("""
 {"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":99,"resetsAt":1800001000}},
  "rateLimitsByLimitId":{"codex":{"primary":{"windowDurationMins":10080,"usedPercent":55,"resetsAt":1800001000},
  "secondary":{"windowDurationMins":300,"usedPercent":25,"resetsAt":1800001000}},
  "other":{"primary":{"windowDurationMins":300,"usedPercent":100,"resetsAt":1800001000}}}}
 """);
-Check(multiple.Session?.Percent == 25 && multiple.Week?.Percent == 55, "Wrong model bucket or reversed windows");
+Check(multiple.Metrics.Single(m => m.Window == MetricWindow.Session).Percent == 25
+    && multiple.Metrics.Single(m => m.Window == MetricWindow.Weekly).Percent == 55,
+    "Wrong model bucket or reversed windows");
 var expired = Parse("""
 {"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":90,"resetsAt":1799999999},"secondary":null}}
 """);
-Check(expired.Session?.Percent == 0, "Expired window not reset");
+Check(expired.Metrics[0].Percent == 0, "Expired window not reset");
 var noReset = Parse("""
 {"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":12,"resetsAt":null}}}
 """);
-Check(noReset.Session?.Percent == 12 && noReset.Session.ResetAt is null, "Null reset date");
+Check(noReset.Metrics[0].Percent == 12 && noReset.Metrics[0].ResetAt is null, "Null reset date");
 Check(Parse("{\"rateLimits\":{\"primary\":null,\"secondary\":null}}").Error is not null, "Missing limits shown as zero");
 
 ProcessStartInfo Fake(string mode) => new(Environment.ProcessPath!, $"--fake {mode}");
 var result = await CodexUsageSource.ReadFromProcessAsync(Fake("ok"), TimeSpan.FromSeconds(5));
-Check(result.Session?.Percent == 42, "Protocol handshake or interleaved notifications failed");
+Check(result.Metrics.Single(m => m.Window == MetricWindow.Session).Percent == 42,
+    "Protocol handshake or interleaved notifications failed");
 foreach (var mode in new[] { "eof", "error", "hang" })
 {
     var timer = Stopwatch.StartNew();
