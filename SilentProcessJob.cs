@@ -44,7 +44,8 @@ internal sealed class SilentProcessJob : IDisposable
         StandardError = error;
     }
 
-    public static SilentProcessJob Start(ProcessStartInfo startInfo)
+    // Por defecto un solo proceso; quien necesite hijos (siguen en el job y el escritorio oculto) sube el límite.
+    public static SilentProcessJob Start(ProcessStartInfo startInfo, uint maxProcesses = 1)
     {
         var job = CreateJobObjectW(0, null);
         nint desktop = 0;
@@ -53,7 +54,7 @@ internal sealed class SilentProcessJob : IDisposable
         try
         {
             if (job.IsInvalid) throw new Win32Exception();
-            ConfigureJob(job);
+            ConfigureJob(job, maxProcesses);
 
             var desktopName = $"UsageTray-{Guid.NewGuid():N}";
             uint thread = GetCurrentThreadId();
@@ -93,7 +94,7 @@ internal sealed class SilentProcessJob : IDisposable
         catch (Win32Exception) { }
     }
 
-    private static void ConfigureJob(SafeFileHandle job)
+    private static void ConfigureJob(SafeFileHandle job, uint maxProcesses)
     {
         var limits = new JobObjectExtendedLimitInformation
         {
@@ -101,7 +102,7 @@ internal sealed class SilentProcessJob : IDisposable
             {
                 // Intentionally omit JOB_OBJECT_LIMIT_BREAKAWAY_OK so children cannot escape into detached consoles.
                 LimitFlags = JobObjectLimitKillOnJobClose | JobObjectLimitActiveProcess,
-                ActiveProcessLimit = 1
+                ActiveProcessLimit = maxProcesses
             }
         };
 

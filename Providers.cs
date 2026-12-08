@@ -250,6 +250,8 @@ internal static class Providers
     private const string OpenCodeDistribution = "Ubuntu";
     private const string OpenCodeUsageRoute = "/api/experimental/usage/limits";
     private static readonly TimeSpan OpenCodeTimeout = TimeSpan.FromSeconds(30);
+    // La CLI con su servidor privado usa 3 procesos; se deja uno de margen.
+    private const uint OpenCodeWindowsProcesses = 4;
 
     public static async Task<ProviderReading> ReadAsync(ProviderDefinition definition)
     {
@@ -277,7 +279,9 @@ internal static class Providers
         ProviderReading? windows = null;
         if (FindOpenCodeExecutable() is { } executable)
         {
-            windows = await ReadOpenCodeCliAsync(executable, ["api", "GET", OpenCodeUsageRoute],
+            // Sin el servicio de fondo de OpenCode, la CLI lo arranca como hijo; --standalone usa uno privado
+            // que vive dentro del job y muere con él.
+            windows = await ReadOpenCodeCliAsync(executable, ["--standalone", "api", "GET", OpenCodeUsageRoute],
                 SourceKey.OpenCodeWindows);
             if (windows.Error is null) return windows;
         }
@@ -330,7 +334,8 @@ internal static class Providers
     {
         try
         {
-            var output = await RunOpenCodeAsync(executable, arguments);
+            var output = await RunOpenCodeAsync(executable, arguments,
+                source == SourceKey.OpenCodeWindows ? OpenCodeWindowsProcesses : 1);
             using var document = JsonDocument.Parse(output);
             return ParseOpenCode(document.RootElement);
         }
@@ -365,7 +370,8 @@ internal static class Providers
             ? new(ErrorCode.OpenCodeNotInstalledWsl)
             : new(ErrorCode.NoLimits, source);
 
-    internal static async Task<string> RunOpenCodeAsync(string executable, string[] arguments)
+    internal static async Task<string> RunOpenCodeAsync(string executable, string[] arguments,
+        uint maxProcesses = 1)
     {
         var startInfo = new ProcessStartInfo(executable);
         startInfo.Environment["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
@@ -373,7 +379,7 @@ internal static class Providers
         foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
 
-        using var job = SilentProcessJob.Start(startInfo);
+        using var job = SilentProcessJob.Start(startInfo, maxProcesses);
         var process = job.Process;
         job.StandardInput.Close();
         using var timeout = new CancellationTokenSource(OpenCodeTimeout);
