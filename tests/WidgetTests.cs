@@ -96,13 +96,21 @@ internal static class WidgetTests
         Check(FullscreenCandidate("UnrealWindow", "Game"), "Fullscreen games must still hide the widget");
 
         var metricTag = type.GetMethod("MetricTag", BindingFlags.Static | BindingFlags.NonPublic)!;
-        string Tag(string? label) => (string)metricTag.Invoke(null, [label])!;
-        Check(Tag("5 horas") == "S", "5-hour session metric must map to S");
-        Check(Tag("Sesión") == "S", "Session metric must map to S");
-        Check(Tag("Gemini · 5 horas") == "S", "Gemini 5-hour metric must map to S");
-        Check(Tag("Semanal") == "W", "Weekly metric must map to W");
-        Check(Tag("Gemini · Semanal") == "W", "Gemini weekly metric must map to W");
-        Check(Tag("Mensual") == "M", "Monthly metric must map to M");
+        string Tag(string? window) => (string)metricTag.Invoke(null, [window])!;
+        var languageType = type.Assembly.GetType("UsageTray.AppLanguage", throwOnError: true)!;
+        var localizationType = type.Assembly.GetType("UsageTray.Localization", throwOnError: true)!;
+        var setLanguage = localizationType.GetMethod("SetLanguage",
+            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
+        void SetAppLanguage(string name) => setLanguage.Invoke(null, [Enum.Parse(languageType, name)]);
+
+        SetAppLanguage("Spanish");
+        Check(Tag("session") == "S", "Spanish session metric must map to S");
+        Check(Tag("weekly") == "7d", "Spanish weekly metric must avoid W, which reads as Sesión");
+        Check(Tag("monthly") == "M", "Spanish monthly metric must map to M");
+        SetAppLanguage("English");
+        Check(Tag("session") == "S" && Tag("weekly") == "W" && Tag("monthly") == "M",
+            "English metric tags must stay S/W/M");
+        Check(Tag("Gemini · Sesión") == "", "Localized labels must not be used as metric identities");
         Check(Tag("Presupuesto") == "", "Non-period metrics must not get a period tag");
         Check(Tag(null) == "", "Missing metrics must not get a period tag");
 

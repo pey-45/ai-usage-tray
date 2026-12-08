@@ -29,13 +29,26 @@ CloseApplications=yes
 RestartApplications=no
 SetupMutex=AIUsageTraySetup
 AppMutex=UsageTray
+; Follow the Windows UI language without asking: English is the fallback, Spanish is used for Spanish
+; Windows. The app keeps its own selector in Settings for explicit choices.
+ShowLanguageDialog=no
+LanguageDetectionMethod=uilanguage
+UsePreviousLanguage=no
 
 [Languages]
-Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[CustomMessages]
+english.Options=Options:
+english.Autostart=Start with Windows
+english.OpenApp=Open AI Usage Tray
+spanish.Options=Opciones:
+spanish.Autostart=Arrancar con Windows
+spanish.OpenApp=Abrir AI Usage Tray
 
 [Tasks]
-Name: "autostart"; Description: "Arrancar con Windows"; GroupDescription: "Opciones:"
+Name: "autostart"; Description: "{cm:Autostart}"; GroupDescription: "{cm:Options}"
 
 [Files]
 Source: "..\artifacts\publish\UsageTray.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -47,7 +60,7 @@ Name: "{autoprograms}\AI Usage Tray"; Filename: "{app}\UsageTray.exe"; WorkingDi
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "UsageTray"; ValueData: """{app}\UsageTray.exe"""; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
-Filename: "{app}\UsageTray.exe"; Description: "Abrir AI Usage Tray"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\UsageTray.exe"; Description: "{cm:OpenApp}"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
 ; Remove the Windows notification registration (AUMID, activator and cached icon).
@@ -56,9 +69,12 @@ Filename: "{app}\UsageTray.exe"; Parameters: "--unregister-notifications"; Flags
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  // Also remove an old startup entry when the task is deselected on an upgrade.
-  if (CurStep = ssPostInstall) and not WizardIsTaskSelected('autostart') then
-    RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'UsageTray');
+  if CurStep = ssPostInstall then
+  begin
+    // Also remove an old startup entry when the task is deselected on an upgrade.
+    if not WizardIsTaskSelected('autostart') then
+      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'UsageTray');
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

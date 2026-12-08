@@ -20,11 +20,12 @@ internal static class Program
         }
         if (args.Contains("--demo-alert"))
         {
+            Localization.SetLanguage(ProviderSettings.LoadLanguageOrDefault());
             var now = DateTimeOffset.Now;
             UsageNotifier.Show([
                 new("opencode", "OpenCode Go", [
-                    $"Semanal 85% · {ProviderPanel.FormatReset(now.AddDays(3), now)}",
-                    $"Mensual 82% · {ProviderPanel.FormatReset(now.AddDays(12), now)}"
+                    new UsageAlertDetail(MetricWindow.Weekly, "85%", now.AddDays(3)),
+                    new UsageAlertDetail(MetricWindow.Monthly, "82%", now.AddDays(12))
                 ])
             ]);
             return;
@@ -46,6 +47,9 @@ internal sealed class TrayApp : ApplicationContext
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private UsageWidget _widget;
     private readonly TrayContextMenu _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
+    private readonly ToolStripMenuItem _refreshItem = new();
+    private readonly ToolStripMenuItem _settingsItem = new();
+    private readonly ToolStripMenuItem _exitItem = new();
     private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 1_000 };
     private readonly System.Windows.Forms.Timer _widgetTimer = new() { Interval = 500 };
     private List<ProviderState> _providers = [];
@@ -62,6 +66,7 @@ internal sealed class TrayApp : ApplicationContext
     private bool _closing;
     private bool? _darkMode;
     private WidgetLayout _widgetLayout;
+    private AppLanguage _language;
 
     public TrayApp()
     {
@@ -69,20 +74,26 @@ internal sealed class TrayApp : ApplicationContext
         try { preferences = ProviderSettings.Load(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
-            preferences = new(ProviderSettings.Normalize([]));
-            MessageBox.Show("No se pudo leer la configuración. Se usarán los valores predeterminados. El archivo se conserva hasta que guardes cambios.", RunValue);
+            preferences = new(ProviderSettings.Normalize([]), Language: Localization.Detect());
+            MessageBox.Show(Texts.LoadFailed, RunValue);
         }
+        _language = preferences.Language;
+        Localization.SetLanguage(_language);
+        UpdateMenuText();
         _darkMode = preferences.DarkMode;
         _widgetLayout = preferences.Layout;
         _alertRules = preferences.EffectiveAlertRules;
         SetProviders(preferences.Providers);
         _widget = CreateWidget();
         _panel = new ProviderPanel(() => RefreshAllAsync(), OpenConfiguration, _darkMode);
-        _menu.Items.Add("Actualizar ahora", null, async (_, _) => await RefreshAllAsync());
+        _refreshItem.Click += async (_, _) => await RefreshAllAsync();
+        _menu.Items.Add(_refreshItem);
         // Leave the menu's input loop before showing a dialog with native popups.
-        _menu.Items.Add("Configuración…", null, (_, _) => _widget.BeginInvoke(OpenConfiguration));
+        _settingsItem.Click += (_, _) => _widget.BeginInvoke(OpenConfiguration);
+        _menu.Items.Add(_settingsItem);
         _menu.Items.Add(new ToolStripSeparator());
-        _menu.Items.Add("Salir", null, (_, _) => ExitThread());
+        _exitItem.Click += (_, _) => ExitThread();
+        _menu.Items.Add(_exitItem);
         _notification.ContextMenuStrip = _menu;
         _notification.MouseClick += (_, args) =>
         {
@@ -161,6 +172,24 @@ internal sealed class TrayApp : ApplicationContext
         _providers = preferences.Select(p => new ProviderState(Providers.All.Single(d => d.Id == p.Id), p)).ToList();
     }
 
+    private void UpdateMenuText()
+    {
+        _refreshItem.Text = Texts.RefreshNow;
+        _settingsItem.Text = Texts.SettingsMenu;
+        _exitItem.Text = Texts.Exit;
+    }
+
+    private void ApplyLanguage(AppLanguage language)
+    {
+        if (_language == language && Localization.Language == language) return;
+        _language = language;
+        Localization.SetLanguage(language);
+        UpdateMenuText();
+        _widget.UpdateReading();
+        _panel.Relocalize();
+        UpdateDisplay();
+    }
+
     private void OpenConfiguration()
     {
         if (_configuring) return;
@@ -177,7 +206,7 @@ internal sealed class TrayApp : ApplicationContext
             using var form = new ConfigurationForm(_providers, _darkMode, _widgetLayout, startWithWindows, (preferences, start) => {
                 SaveConfiguration(preferences, startWithWindows, start);
                 saved = preferences;
-            }, _alertRules
+            }, _alertRules, _language
 #if DEBUG
                 , PreviewAlert
 #endif
@@ -193,6 +222,7 @@ internal sealed class TrayApp : ApplicationContext
                 _panel.SetTheme(_darkMode);
                 _widgetLayout = saved.Layout;
                 _alertRules = saved.EffectiveAlertRules;
+                ApplyLanguage(saved.Language);
                 var previous = _providers;
                 _providers = saved.Providers.Select(preference => {
                     var old = previous.First(p => p.Definition.Id == preference.Id);
@@ -206,7 +236,7 @@ internal sealed class TrayApp : ApplicationContext
             }
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        { MessageBox.Show("No se pudo abrir la configuración de inicio de Windows.", RunValue); }
+        { MessageBox.Show(Texts.StartupSettingsFailed, RunValue); }
         finally { _configuring = false; _previewOpen = null; }
 #if DEBUG
         if (showUsage && !_closing) TogglePanel();
@@ -298,16 +328,14 @@ internal sealed class TrayApp : ApplicationContext
     private void PreviewAlert(ProviderState provider, IReadOnlyList<AlertRule> rules, Action open)
     {
         var now = DateTimeOffset.Now;
-        var details = new List<string>();
+        var details = new List<UsageAlertDetail>();
         foreach (var rule in rules)
         {
             var metric = provider.Reading.Metrics.FirstOrDefault(item =>
-                AlertRuleCatalog.MetricWindow(provider.Definition.Id, item) == rule.Label);
+                AlertRuleCatalog.AlertWindow(provider.Definition.Id, item) == rule.Window);
             int actual = metric?.Percent is { } percent ? (int)Math.Round(percent) : 0;
             int shown = Math.Clamp(Math.Max(rule.Percent, actual), rule.Percent, 100);
-            details.Add(metric?.ResetAt is { } reset
-                ? $"{rule.Label} {shown}% · {ProviderPanel.FormatReset(reset, now)}"
-                : $"{rule.Label} {shown}%");
+            details.Add(new(rule.Window, $"{shown}%", metric?.ResetAt));
         }
         _previewOpen = open;
         UsageNotifier.Show([new(provider.Definition.Id, provider.Definition.Name, details)]);
@@ -537,7 +565,13 @@ internal sealed class TrayApp : ApplicationContext
                     for (int i = 0; i < colCount; i++)
                     {
                         float maxWidth = minColumnWidth;
-                        string defaultTag = i switch { 0 => "S", 1 => "W", 2 => "M", _ => "" };
+                        string defaultTag = i switch
+                        {
+                            0 => Texts.WindowTag(MetricWindow.Session),
+                            1 => Texts.WindowTag(MetricWindow.Weekly),
+                            2 => Texts.WindowTag(MetricWindow.Monthly),
+                            _ => ""
+                        };
                         float maxTagWidth = defaultTag.Length > 0
                             ? graphics.MeasureString(defaultTag, _tagFont, PointF.Empty, format).Width : 0;
                         for (int p = first; p < end; p++)
@@ -550,7 +584,7 @@ internal sealed class TrayApp : ApplicationContext
                                 : metric?.Text ?? "--";
                             if (text.Length > 0)
                                 maxWidth = Math.Max(maxWidth, graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width);
-                            string tag = MetricTag(metric?.Label);
+                            string tag = MetricTag(metric?.Window);
                             if (tag.Length > 0)
                                 maxTagWidth = Math.Max(maxTagWidth, graphics.MeasureString(tag, _tagFont, PointF.Empty, format).Width);
                         }
@@ -691,13 +725,8 @@ internal sealed class TrayApp : ApplicationContext
         private static int WidgetMetricCount(ProviderState provider) =>
             provider.Definition.Id == "opencode" ? 3 : 2;
 
-        private static string MetricTag(string? label) => label switch
-        {
-            "5 horas" or "Sesión" or "Gemini · 5 horas" or "Gemini · Sesión" => "S",
-            "Semanal" or "Gemini · Semanal" => "W",
-            "Mensual" => "M",
-            _ => ""
-        };
+        private static string MetricTag(string? window) =>
+            window is null ? "" : Texts.WindowTag(window);
 
         private int ComputeBlockWidth(int blockIndex)
         {
@@ -877,7 +906,7 @@ internal sealed class TrayApp : ApplicationContext
                                 : _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
                             var column = new RectangleF(x, top, cols[i], height);
                             DrawNumber(metric?.Text ?? "--", column, color);
-                            string tag = MetricTag(metric?.Label);
+                            string tag = MetricTag(metric?.Window);
                             if (tag.Length > 0)
                                 DrawTag(tag, column.Right + tagGap, tags[i], muted);
                             x += cols[i] + (tags[i] > 0 ? tagGap + tags[i] : 0) + innerGap;

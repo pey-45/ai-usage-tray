@@ -15,9 +15,6 @@ internal static class AntigravityUsageSource
     private static readonly string LogFilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "agy-usage.log");
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(45);
-    private const string SessionRequiredError = "Sesión de Antigravity no iniciada";
-    private const string NetworkError = "Sin conexión con Antigravity";
-    private const string ProcessError = "agy terminó con un error";
 
     public static async Task<ProviderReading> ReadAsync()
     {
@@ -26,7 +23,7 @@ internal static class AntigravityUsageSource
         {
             var executable = FindAgyExecutable();
             if (executable is null)
-                return new([], "Antigravity CLI (agy) no está instalado");
+                return new([], new(ErrorCode.AntigravityNotInstalled));
 
             // Keep agy from leaving a new log file in ~/.gemini/antigravity-cli/log on every poll.
             Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
@@ -36,23 +33,23 @@ internal static class AntigravityUsageSource
         }
         catch (OperationCanceledException)
         {
-            return new([], "agy no respondió a tiempo");
+            return new([], new(ErrorCode.Timeout, SourceKey.Agy));
         }
         catch (Win32Exception)
         {
-            return new([], "No se pudo ejecutar agy");
+            return new([], new(ErrorCode.CannotRun, SourceKey.Agy));
         }
         catch (UnauthorizedAccessException)
         {
-            return new([], "Sin permiso para ejecutar agy");
+            return new([], new(ErrorCode.NoPermission, SourceKey.Agy));
         }
         catch (IOException)
         {
-            return new([], "agy cerró la conexión");
+            return new([], new(ErrorCode.ConnectionClosed, SourceKey.Agy));
         }
         catch (JsonException)
         {
-            return new([], "Respuesta de agy no reconocida");
+            return new([], new(ErrorCode.Unrecognized, SourceKey.Agy));
         }
     }
 
@@ -99,16 +96,16 @@ internal static class AntigravityUsageSource
         {
             await Task.WhenAll(outputTask, errorTask, logTask, process.WaitForExitAsync(deadline.Token))
                 .WaitAsync(deadline.Token);
-            if (await logTask) return new([], SessionRequiredError);
+            if (await logTask) return new([], new(ErrorCode.SessionNotStarted, SourceKey.Antigravity));
 
             string stdout = await outputTask;
             string stderr = await errorTask;
             if (process.ExitCode == 2)
-                return new([], "agy usa una API key, que no informa de cuotas");
+                return new([], new(ErrorCode.ApiKeyMode));
             if (string.IsNullOrWhiteSpace(stdout))
                 return new([], process.ExitCode == 0
-                    ? "Antigravity no devolvió cuotas"
-                    : IsNetworkFailure(stderr) ? NetworkError : ProcessError);
+                    ? new(ErrorCode.NoQuotas, SourceKey.Antigravity)
+                    : IsNetworkFailure(stderr) ? new(ErrorCode.Network) : new(ErrorCode.ProcessError));
             return ParseUsage(stdout, DateTimeOffset.UtcNow);
         }
         catch (OperationCanceledException)
@@ -194,10 +191,10 @@ internal static class AntigravityUsageSource
     }
 
     internal static ProviderReading DemoReading(DateTimeOffset now) => new([
-        Metric("Gemini · Sesión", 8, now.AddHours(3).AddMinutes(59), showInWidget: true),
-        Metric("Gemini · Semanal", 4, now.AddDays(6).AddHours(13), showInWidget: true),
-        Metric("Claude y GPT · Sesión", 5, now.AddHours(4).AddMinutes(23), showInWidget: false),
-        Metric("Claude y GPT · Semanal", 8, now.AddDays(6).AddHours(13), showInWidget: false)
+        Metric(MetricWindow.Session, "gemini-session", 8, now.AddHours(3).AddMinutes(59), showInWidget: true),
+        Metric(MetricWindow.Weekly, "gemini-weekly", 4, now.AddDays(6).AddHours(13), showInWidget: true),
+        Metric(MetricWindow.PartnerSession, "partner-session", 5, now.AddHours(4).AddMinutes(23), showInWidget: false),
+        Metric(MetricWindow.PartnerWeekly, "partner-weekly", 8, now.AddDays(6).AddHours(13), showInWidget: false)
     ], IsDemo: true);
 
     /// <summary>Parses the JSON printed by <c>agy -p "/usage" --output-format json</c>.</summary>
@@ -209,7 +206,7 @@ internal static class AntigravityUsageSource
             || !root.TryGetProperty("command", out var command) || command.ValueKind != JsonValueKind.Object
             || !command.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
             || !data.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
-            return new([], "Esta versión de agy no admite /usage");
+            return new([], new(ErrorCode.UnsupportedUsage));
 
         BucketReading? gemini5h = null, geminiWeekly = null, partner5h = null, partnerWeekly = null;
         foreach (var group in groups.EnumerateArray())
@@ -254,13 +251,17 @@ internal static class AntigravityUsageSource
         }
 
         var metrics = new List<UsageMetric>();
-        if (gemini5h is { } g5) metrics.Add(Metric("Gemini · Sesión", g5.UsedPercent, g5.ResetAt, showInWidget: true));
-        if (geminiWeekly is { } gw) metrics.Add(Metric("Gemini · Semanal", gw.UsedPercent, gw.ResetAt, showInWidget: true));
-        if (partner5h is { } p5) metrics.Add(Metric("Claude y GPT · Sesión", p5.UsedPercent, p5.ResetAt, showInWidget: false));
-        if (partnerWeekly is { } pw) metrics.Add(Metric("Claude y GPT · Semanal", pw.UsedPercent, pw.ResetAt, showInWidget: false));
+        if (gemini5h is { } g5)
+            metrics.Add(Metric(MetricWindow.Session, "gemini-session", g5.UsedPercent, g5.ResetAt, showInWidget: true));
+        if (geminiWeekly is { } gw)
+            metrics.Add(Metric(MetricWindow.Weekly, "gemini-weekly", gw.UsedPercent, gw.ResetAt, showInWidget: true));
+        if (partner5h is { } p5)
+            metrics.Add(Metric(MetricWindow.PartnerSession, "partner-session", p5.UsedPercent, p5.ResetAt, showInWidget: false));
+        if (partnerWeekly is { } pw)
+            metrics.Add(Metric(MetricWindow.PartnerWeekly, "partner-weekly", pw.UsedPercent, pw.ResetAt, showInWidget: false));
 
         return metrics.Count == 0
-            ? new([], "Antigravity no devolvió cuotas")
+            ? new([], new(ErrorCode.NoQuotas, SourceKey.Antigravity))
             : new(metrics);
 
         static string Text(JsonElement element, string name) =>
@@ -270,8 +271,9 @@ internal static class AntigravityUsageSource
     private static BucketReading MostConstrained(BucketReading? current, BucketReading next) =>
         current is null || next.UsedPercent > current.UsedPercent ? next : current;
 
-    private static UsageMetric Metric(string label, double usedPercent, DateTimeOffset? resetAt, bool showInWidget) =>
-        new(label, $"{Math.Clamp(usedPercent, 0, 100):0}%", Math.Clamp(usedPercent, 0, 100), resetAt, showInWidget);
+    private static UsageMetric Metric(string window, string labelKey, double usedPercent, DateTimeOffset? resetAt,
+        bool showInWidget) =>
+        new(window, Math.Clamp(usedPercent, 0, 100), resetAt, showInWidget, labelKey);
 
     private sealed record BucketReading(double UsedPercent, DateTimeOffset? ResetAt);
 }

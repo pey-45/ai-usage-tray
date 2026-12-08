@@ -3,7 +3,7 @@
 ## Funcionalidad
 
 - **Completar la verificación de consultas en segundo plano.** Todos los CLI ya arrancan sin consola, en un escritorio inactivo y con bloqueo de procesos hijos de Windows desde su creación. Tres rondas con vídeo a pantalla completa registraron cero ventanas visibles nuevas y cero cambios de foco. Falta repetir con una sesión iniciada en Antigravity y con OpenCode Go instalado en Ubuntu bajo WSL.
-- **Internacionalizar la interfaz.** Como mínimo, español e inglés, según el idioma de Windows. Incluye widget, panel, Configuración, menú, notificaciones, mensajes de error y formato de fechas de reinicio.
+- ~~**Internacionalizar la interfaz.**~~ Hecho: español/inglés en widget, panel, Configuración, menú, notificaciones, avisos, errores propios y formato de reinicios/reintentos, con selector Español/English persistido; no hay opción «Windows»: el instalador y el primer arranque detectan el idioma de Windows (español si es `es-*`, inglés si no) y el elegido en Configuración se guarda.
 
 ## Simplificación del código (KISS / YAGNI)
 

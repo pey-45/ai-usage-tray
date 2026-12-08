@@ -1,5 +1,4 @@
 using System.Drawing.Drawing2D;
-using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 
@@ -16,7 +15,6 @@ internal sealed class ProviderPanel : Form
     private const uint SwpNoActivate = 0x0010, SwpShowWindow = 0x0040;
     private const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl
         | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-    private static readonly CultureInfo EsCulture = CultureInfo.GetCultureInfo("es-ES");
     private static readonly nint HwndTopmost = -1;
 
     private readonly Func<Task> _refresh;
@@ -47,7 +45,7 @@ internal sealed class ProviderPanel : Form
         _refresh = refresh;
         _configure = configure;
         _darkMode = darkMode;
-        AccessibleName = "Panel de uso de IA";
+        AccessibleName = Texts.PanelAccessibleName;
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -295,16 +293,16 @@ internal sealed class ProviderPanel : Form
         base.OnVisibleChanged(e);
     }
 
-    internal static string FormatReset(DateTimeOffset resetAt, DateTimeOffset? now = null)
+    internal static string FormatReset(DateTimeOffset resetAt, DateTimeOffset? now = null) =>
+        Texts.FormatReset(resetAt, now);
+
+    // Tras cambiar el idioma hay que recomponer el texto ya preparado, aunque los datos no cambien.
+    public void Relocalize()
     {
-        var target = resetAt.ToLocalTime();
-        var today = (now ?? DateTimeOffset.Now).ToLocalTime().Date;
-        if (target.Date == today)
-            return $"Reinicio {target.ToString("HH:mm", CultureInfo.InvariantCulture)}";
-        if (target.Date == today.AddDays(1))
-            return $"Reinicio mañana {target.ToString("HH:mm", CultureInfo.InvariantCulture)}";
-        string day = target.ToString("ddd", EsCulture).TrimEnd('.');
-        return $"Reinicio {day} {target.ToString("dd/MM HH:mm", CultureInfo.InvariantCulture)}";
+        AccessibleName = Texts.PanelAccessibleName;
+        _layoutDirty = true;
+        PositionPanel();
+        Invalidate();
     }
 
     public void UpdateReading(ProviderState[] providers, bool refreshing)
@@ -361,7 +359,7 @@ internal sealed class ProviderPanel : Form
             }
 
             AddText(provider.Name, TextStyle.Heading, Px(8));
-            if (provider.Error is { Length: > 0 } error) AddText(error, TextStyle.Error, Px(8));
+            if (provider.Error is { } error) AddText(error.Message, TextStyle.Error, Px(8));
             for (int i = 0; i < provider.Metrics.Count; i++)
             {
                 var metric = provider.Metrics[i];
@@ -393,8 +391,8 @@ internal sealed class ProviderPanel : Form
                 }
                 y += gap;
             }
-            if (provider.Metrics.Count == 0 && provider.Error is not { Length: > 0 })
-                AddText("Esperando la primera consulta…", TextStyle.Secondary, Px(4));
+            if (provider.Metrics.Count == 0 && provider.Error is null)
+                AddText(Texts.WaitingFirstQuery, TextStyle.Secondary, Px(4));
         }
         _contentHeight = y + Px(10);
         AccessibleDescription = string.Join(Environment.NewLine, _items.Where(item => item.Text is not null).Select(item => item.Text));
@@ -413,7 +411,7 @@ internal sealed class ProviderPanel : Form
 
     private enum TextStyle { Label, Heading, Value, Secondary, Error, Amber, Red }
     private enum FooterAction { None, Refresh, Configure }
-    private readonly record struct ProviderContent(string Name, string? Error, IReadOnlyList<UsageMetric> Metrics);
+    private readonly record struct ProviderContent(string Name, ProviderError? Error, IReadOnlyList<UsageMetric> Metrics);
     private readonly record struct LayoutItem(string? Text, Rectangle Bounds, TextStyle Style = TextStyle.Label, double? Percent = null);
 
     private Font TextFont(TextStyle style) => style switch
@@ -493,8 +491,8 @@ internal sealed class ProviderPanel : Form
         g.Restore(clip);
 
         g.FillRectangle(BrushFor(_divider), Footer.X, Footer.Y, Footer.Width, 1);
-        DrawAction(FooterAction.Refresh, _refreshing ? "Actualizando…" : "Actualizar", !_refreshing);
-        DrawAction(FooterAction.Configure, "Configuración…", true);
+        DrawAction(FooterAction.Refresh, _refreshing ? Texts.Refreshing : Texts.Refresh, !_refreshing);
+        DrawAction(FooterAction.Configure, Texts.PanelSettings, true);
         if (!_nativeBorder)
             ControlPaint.DrawBorder(g, ClientRectangle, _border, ButtonBorderStyle.Solid);
 

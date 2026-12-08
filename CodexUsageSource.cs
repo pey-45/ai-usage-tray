@@ -16,34 +16,34 @@ internal static class CodexUsageSource
         {
             var executable = FindExecutable();
             if (executable is null)
-                return new(Error: "Codex no está instalado");
+                return new(Error: new(ErrorCode.NotInstalled, SourceKey.Codex));
 
             return await ReadFromProcessAsync(CreateStartInfo(executable));
         }
         catch (OperationCanceledException)
         {
-            return new(Error: "Codex no respondió a tiempo");
+            return new(Error: new(ErrorCode.Timeout, SourceKey.Codex));
         }
         catch (Win32Exception)
         {
-            return new(Error: "No se pudo ejecutar Codex");
+            return new(Error: new(ErrorCode.CannotRun, SourceKey.Codex));
         }
         catch (UnauthorizedAccessException)
         {
-            return new(Error: "Sin permiso para ejecutar Codex");
+            return new(Error: new(ErrorCode.NoPermission, SourceKey.Codex));
         }
         catch (IOException)
         {
-            return new(Error: "Codex cerró la conexión");
+            return new(Error: new(ErrorCode.ConnectionClosed, SourceKey.Codex));
         }
         catch (CodexRpcException)
         {
-            return new(Error: "Codex rechazó la consulta de límites");
+            return new(Error: new(ErrorCode.QueryRejected, SourceKey.Codex));
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
         {
-            return new(Error: "Respuesta de Codex no reconocida");
+            return new(Error: new(ErrorCode.Unrecognized, SourceKey.Codex));
         }
     }
 
@@ -143,7 +143,7 @@ internal static class CodexUsageSource
             else week = reading;
         }
         return session is null && week is null
-            ? new(Error: "Codex no informa de límites de 5 h ni semanales")
+            ? new(Error: new(ErrorCode.CodexNoLimits))
             : new(session, week, now);
     }
 

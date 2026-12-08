@@ -6,13 +6,12 @@ internal sealed class ConfigurationForm : Form
     private readonly ListView _list = CreateProviderList();
     private readonly Label _status = new() { AutoSize = true, MaximumSize = new Size(420, 0),
         Margin = new Padding(8, 0, 0, 0) };
-    private readonly LinkLabel _test = new() { Text = "Comprobar conexión", AutoSize = true, Enabled = false,
-        Margin = new Padding(0) };
-    private readonly TabPage _providersTab = new("Proveedores") { AutoScroll = true };
+    private readonly LinkLabel _test = new() { AutoSize = true, Enabled = false, Margin = new Padding(0) };
+    private readonly TabPage _providersTab = new() { AutoScroll = true };
     private readonly TableLayoutPanel _providerLayout = CreateProviderLayout();
     private readonly GroupBox _alertLimits = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
         Dock = DockStyle.Top, Padding = new Padding(10, 8, 10, 10), Margin = new Padding(0, 8, 0, 0), Visible = false };
-    private readonly CheckBox _receiveAlerts = new() { Text = "Recibir avisos", AutoSize = true };
+    private readonly CheckBox _receiveAlerts = new() { AutoSize = true };
     private readonly TableLayoutPanel _alertRowsLayout = new() { AutoSize = true,
         AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 3,
         Margin = new Padding(20, 0, 0, 0) };
@@ -21,14 +20,15 @@ internal sealed class ConfigurationForm : Form
     private ListViewItem? _editingItem;
     private bool _testing;
 #if DEBUG
-    private readonly Button _testAlert = new() { Text = "Probar aviso", AutoSize = true, Enabled = false,
+    private readonly Button _testAlert = new() { AutoSize = true, Enabled = false,
         Margin = new Padding(0, 8, 0, 0) };
     private readonly Action<ProviderState, IReadOnlyList<AlertRule>, Action>? _previewAlert;
     public bool OpenUsageRequested { get; private set; }
 #endif
 
     public ConfigurationForm(IReadOnlyList<ProviderState> providers, bool? darkMode, WidgetLayout widgetLayout, bool startWithWindows,
-        Action<TrayPreferences, bool> savePreferences, IReadOnlyList<AlertRule>? alertRules = null
+        Action<TrayPreferences, bool> savePreferences, IReadOnlyList<AlertRule>? alertRules = null,
+        AppLanguage? language = null
 #if DEBUG
         , Action<ProviderState, IReadOnlyList<AlertRule>, Action>? previewAlert = null
 #endif
@@ -41,7 +41,13 @@ internal sealed class ConfigurationForm : Form
         _previewAlert = previewAlert;
 #endif
         SuspendLayout();
-        Text = "Configuración · AI Usage Tray";
+        Text = Texts.SettingsTitle;
+        _providersTab.Text = Texts.ProvidersTab;
+        _test.Text = Texts.CheckConnection;
+        _receiveAlerts.Text = Texts.ReceiveAlerts;
+#if DEBUG
+        _testAlert.Text = Texts.TestAlert;
+#endif
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 9f);
@@ -55,23 +61,30 @@ internal sealed class ConfigurationForm : Form
         shell.RowStyles.Add(new(SizeType.Percent, 100));
         shell.RowStyles.Add(new(SizeType.AutoSize));
         Controls.Add(shell);
-        var tabs = new TabControl { Dock = DockStyle.Fill, AccessibleName = "Secciones de configuración" };
+        var tabs = new TabControl { Dock = DockStyle.Fill, AccessibleName = Texts.SettingsSections };
         shell.Controls.Add(tabs, 0, 0);
         tabs.TabPages.Add(_providersTab);
-        var appearance = AddPage("Apariencia");
-        var theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Tema", Width = 250 };
-        theme.Items.AddRange(["Predeterminado de Windows", "Claro", "Oscuro"]);
+        var appearance = AddPage(Texts.AppearanceTab);
+        var theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = Texts.Theme, Width = 250 };
+        theme.Items.AddRange([Texts.WindowsDefault, Texts.Light, Texts.Dark]);
         theme.SelectedIndex = darkMode switch { true => 2, false => 1, null => 0 };
-        appearance.Controls.Add(new Label { Text = "Tema", AutoSize = true });
+        appearance.Controls.Add(new Label { Text = Texts.Theme, AutoSize = true });
         appearance.Controls.Add(theme);
         var distribution = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-            AccessibleName = "Distribución del widget", Width = 250 };
-        distribution.Items.AddRange(["Una fila", "Dos filas"]);
+            AccessibleName = Texts.WidgetLayout, Width = 250 };
+        distribution.Items.AddRange([Texts.OneRow, Texts.TwoRows]);
         distribution.SelectedIndex = widgetLayout == WidgetLayout.TwoRows ? 1 : 0;
-        appearance.Controls.Add(new Label { Text = "Distribución del widget", AutoSize = true, Margin = new Padding(3, 12, 3, 0) });
+        appearance.Controls.Add(new Label { Text = Texts.WidgetLayout, AutoSize = true, Margin = new Padding(3, 12, 3, 0) });
         appearance.Controls.Add(distribution);
-        var other = AddPage("Otras opciones");
-        var startup = new CheckBox { Text = "Arrancar con Windows", AutoSize = true, Checked = startWithWindows };
+        var other = AddPage(Texts.OtherOptionsTab);
+        var languageSelector = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            AccessibleName = Texts.Language, Width = 250 };
+        languageSelector.Items.AddRange(["Español", "English"]);
+        languageSelector.SelectedIndex = (language ?? Localization.Language) == AppLanguage.Spanish ? 0 : 1;
+        other.Controls.Add(new Label { Text = Texts.Language, AutoSize = true });
+        other.Controls.Add(languageSelector);
+        var startup = new CheckBox { Text = Texts.StartWithWindows, AutoSize = true, Checked = startWithWindows,
+            Margin = new Padding(3, 12, 3, 0) };
         other.Controls.Add(startup);
 
         FlowLayoutPanel AddPage(string title)
@@ -86,11 +99,11 @@ internal sealed class ConfigurationForm : Form
 
         var layout = _providerLayout;
         _providersTab.Controls.Add(layout);
-        layout.Controls.Add(new Label { Text = "Marca los servicios que quieres mostrar y ordénalos con Subir / Bajar.",
+        layout.Controls.Add(new Label { Text = Texts.ProvidersHelp,
             AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 10) });
-        _list.Columns.Add("Servicio");
-        _list.Columns.Add("Estado");
-        _list.Columns.Add("Avisos");
+        _list.Columns.Add(Texts.ServiceColumn);
+        _list.Columns.Add(Texts.StatusColumn);
+        _list.Columns.Add(Texts.AlertsColumn);
         _list.ClientSizeChanged += (_, _) => FitProviderColumns();
         layout.Controls.Add(_list);
         foreach (var state in providers)
@@ -104,7 +117,7 @@ internal sealed class ConfigurationForm : Form
         }
         var order = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, Margin = new Padding(0, 8, 0, 0),
             WrapContents = false };
-        foreach (var (text, delta) in new[] { ("Subir", -1), ("Bajar", 1) })
+        foreach (var (text, delta) in new[] { (Texts.MoveUp, -1), (Texts.MoveDown, 1) })
         {
             var button = new Button { Text = text, AutoSize = true };
             button.Click += (_, _) => MoveSelection(delta);
@@ -118,8 +131,8 @@ internal sealed class ConfigurationForm : Form
         layout.Controls.Add(check);
         BuildAlertEditor();
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
-        var cancel = new Button { Text = "Cancelar", DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 1 };
-        var save = new Button { Text = "Guardar", AutoSize = true, TabIndex = 0 };
+        var cancel = new Button { Text = Texts.Cancel, DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 1 };
+        var save = new Button { Text = Texts.Save, AutoSize = true, TabIndex = 0 };
         actions.Controls.Add(cancel);
         actions.Controls.Add(save);
         shell.Controls.Add(actions, 0, 1);
@@ -137,13 +150,14 @@ internal sealed class ConfigurationForm : Form
                 }).ToList();
                 bool? selectedTheme = theme.SelectedIndex switch { 1 => false, 2 => true, _ => null };
                 var selectedLayout = distribution.SelectedIndex == 1 ? WidgetLayout.TwoRows : WidgetLayout.SingleRow;
-                savePreferences(new TrayPreferences(preferences, selectedTheme, selectedLayout, _alertRules.ToList()),
-                    startup.Checked);
+                var selectedLanguage = languageSelector.SelectedIndex == 0 ? AppLanguage.Spanish : AppLanguage.English;
+                savePreferences(new TrayPreferences(preferences, selectedTheme, selectedLayout, _alertRules.ToList(),
+                    selectedLanguage), startup.Checked);
                 DialogResult = DialogResult.OK;
                 Close();
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-            { MessageBox.Show(this, "No se pudo guardar la configuración. Comprueba los permisos de tu cuenta de Windows.", Text); }
+            { MessageBox.Show(this, Texts.SaveFailed, Text); }
         };
         ResumeLayout(false);
     }
@@ -267,18 +281,19 @@ internal sealed class ConfigurationForm : Form
         _alertRowsLayout.RowCount = 0;
         if (preference is not null && definition is not null)
         {
-            _alertLimits.Text = $"Avisos de {definition.Name}";
+            _alertLimits.Text = Texts.AlertsFor(definition.Name);
             _receiveAlerts.Checked = preference.AlertsEnabled;
-            foreach (var label in AlertRuleCatalog.AvailableLabels(preference.Id))
+            foreach (var window in AlertRuleCatalog.AvailableWindows(preference.Id))
             {
-                var rule = _alertRules.Find(rule => rule.ProviderId == preference.Id && rule.Label == label);
+                var rule = _alertRules.Find(rule => rule.ProviderId == preference.Id && rule.Window == window);
+                string label = Texts.Window(window);
                 var enabled = new CheckBox { Text = label, Checked = rule?.Enabled == true, AutoSize = true,
                     Margin = new Padding(0, 5, 14, 0) };
                 var percent = new NumericUpDown
                 {
                     Minimum = 1, Maximum = 100, Value = rule?.Percent ?? AlertRuleCatalog.DefaultPercent,
                     Enabled = enabled.Checked, Width = 64, TextAlign = HorizontalAlignment.Right,
-                    AccessibleName = $"Umbral de {label}"
+                    AccessibleName = Texts.ThresholdFor(label)
                 };
                 enabled.CheckedChanged += (_, _) =>
                 {
@@ -290,7 +305,7 @@ internal sealed class ConfigurationForm : Form
                 _alertRowsLayout.Controls.Add(enabled, 0, row);
                 _alertRowsLayout.Controls.Add(percent, 1, row);
                 _alertRowsLayout.Controls.Add(new Label { Text = "%", AutoSize = true, Margin = new Padding(6, 6, 0, 0) }, 2, row);
-                _alertRows.Add(new(label, enabled, percent));
+                _alertRows.Add(new(window, enabled, percent));
             }
         }
         _alertRowsLayout.ResumeLayout(true);
@@ -312,8 +327,8 @@ internal sealed class ConfigurationForm : Form
         string id = ((ProviderPreference)item.Tag!).Id;
         foreach (var row in _alertRows)
         {
-            var rule = new AlertRule(id, row.Label, row.Enabled.Checked, (int)row.Percent.Value);
-            int existing = _alertRules.FindIndex(candidate => candidate.ProviderId == id && candidate.Label == row.Label);
+            var rule = new AlertRule(id, row.Window, row.Enabled.Checked, (int)row.Percent.Value);
+            int existing = _alertRules.FindIndex(candidate => candidate.ProviderId == id && candidate.Window == row.Window);
             if (existing >= 0) _alertRules[existing] = rule;
             else _alertRules.Add(rule);
         }
@@ -326,15 +341,15 @@ internal sealed class ConfigurationForm : Form
         var preference = (ProviderPreference)item.Tag!;
         if (!preference.AlertsEnabled)
         {
-            item.SubItems[2].Text = "—";
+            item.SubItems[2].Text = Texts.DisabledSummary;
             return;
         }
         var active = _alertRules.Where(rule => rule.ProviderId == preference.Id && rule.Enabled)
-            .ToDictionary(rule => rule.Label);
-        var summary = AlertRuleCatalog.AvailableLabels(preference.Id).Where(active.ContainsKey)
-            .Select(label => $"{(label == "Sesión" ? "S" : label == "Semanal" ? "W" : "M")} {active[label].Percent}%");
+            .ToDictionary(rule => rule.Window);
+        var summary = AlertRuleCatalog.AvailableWindows(preference.Id).Where(active.ContainsKey)
+            .Select(window => $"{Texts.WindowTag(window)} {active[window].Percent}%");
         string text = string.Join(" · ", summary);
-        item.SubItems[2].Text = text.Length == 0 ? "—" : text;
+        item.SubItems[2].Text = text.Length == 0 ? Texts.DisabledSummary : text;
     }
 
     private void MoveSelection(int delta)
@@ -359,17 +374,18 @@ internal sealed class ConfigurationForm : Form
         var now = DateTimeOffset.Now;
         if (provider.Queries.IsBlocked(now))
         {
-            _status.Text = UsageError.Limited($"{provider.Definition.Name} limitó las consultas", provider.Queries.BlockedUntil, now);
+            _status.Text = new ProviderError(ErrorCode.Limited, provider.Definition.Name,
+                RetryAt: provider.Queries.BlockedUntil).Message;
             return;
         }
         if (provider.Queries.InProgress)
         {
-            _status.Text = "Consulta en curso";
+            _status.Text = Texts.QueryInProgress;
             return;
         }
         _testing = true;
         _test.Enabled = false;
-        _status.Text = "Comprobando…";
+        _status.Text = Texts.Checking;
         ProviderReading reading;
         try
         {
@@ -378,7 +394,7 @@ internal sealed class ConfigurationForm : Form
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                           or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
-            reading = new([], "No se pudo comprobar la conexión");
+            reading = new([], new ProviderError(ErrorCode.CheckFailed));
         }
         finally
         {
@@ -390,8 +406,8 @@ internal sealed class ConfigurationForm : Form
         if (IsDisposed || Disposing) return;
         item.SubItems[1].Text = ProviderState.ConnectionStatus(reading, read: true);
         if (_editingItem == item)
-            _status.Text = reading.Error is { } error ? $"No conectado: {error}" : "Conectado";
+            _status.Text = reading.Error is { } error ? Texts.NotConnectedWith(error.Message) : Texts.Connected;
     }
 
-    private sealed record LimitRow(string Label, CheckBox Enabled, NumericUpDown Percent);
+    private sealed record LimitRow(string Window, CheckBox Enabled, NumericUpDown Percent);
 }

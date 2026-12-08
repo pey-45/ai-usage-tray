@@ -9,6 +9,7 @@ internal static class ProviderTests
 
     public static async Task RunAsync()
     {
+        Localization.SetLanguage(AppLanguage.Spanish);
         await CheckDemoAsync();
         using var go = JsonDocument.Parse("""
         {"location":{},"data":{"go":{"rolling":{"percent":30,"resetsAt":1764349200000},
@@ -73,15 +74,15 @@ internal static class ProviderTests
             Check(migrated.Providers.Count == Providers.All.Length && migrated.Providers.All(p => !p.AlertsEnabled),
                 "A disabled global alert setting must migrate to every provider, including newly added providers");
             Check(migrated.EffectiveAlertRules.All(rule => rule.Percent == 70)
-                && migrated.EffectiveAlertRules.Contains(new AlertRule("opencode", "Mensual", true, 70)),
+                && migrated.EffectiveAlertRules.Contains(new AlertRule("opencode", MetricWindow.Monthly, true, 70)),
                 "The old global percentage must seed the migrated default rules");
             ProviderSettings.Save(migrated, temporary);
             Check(ProviderSettings.Load(temporary).EffectiveAlertRules.SequenceEqual(migrated.EffectiveAlertRules),
                 "Migrated thresholds must survive a save and reload");
             var explicitRules = new List<AlertRule> {
-                new("opencode", "Sesión", true, 75),
-                new("opencode", "Semanal", false, 85),
-                new("opencode", "Mensual", true, 90)
+                new("opencode", MetricWindow.Session, true, 75),
+                new("opencode", MetricWindow.Weekly, false, 85),
+                new("opencode", MetricWindow.Monthly, true, 90)
             };
             File.WriteAllText(temporary, JsonSerializer.Serialize(new {
                 Providers = oldProviders, AlertPercent = 70, AlertRules = explicitRules.Concat([
@@ -92,7 +93,7 @@ internal static class ProviderTests
             }));
             var migratedGemini = ProviderSettings.Load(temporary);
             Check(migratedGemini.EffectiveAlertRules.Take(5).SequenceEqual(explicitRules.Concat([
-                new("gemini", "Sesión", true, 80), new("gemini", "Semanal", false, 77)
+                new("gemini", MetricWindow.Session, true, 80), new("gemini", MetricWindow.Weekly, false, 77)
             ])), "Legacy Gemini labels must migrate without changing explicit thresholds or enabled states");
             ProviderSettings.Save(migratedGemini, temporary);
             Check(!File.ReadAllText(temporary).Contains("Gemini"), "Saved Gemini window labels must be short");
@@ -126,58 +127,61 @@ internal static class ProviderTests
 
         foreach (var provider in Providers.All)
         {
-            string[] windows = provider.Id == "opencode" ? ["Sesión", "Semanal", "Mensual"] : ["Sesión", "Semanal"];
-            Check(AlertRuleCatalog.AvailableLabels(provider.Id).SequenceEqual(windows),
-                $"{provider.Name} must expose its fixed catalog of short window labels");
+            string[] windows = provider.Id == "opencode"
+                ? [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly]
+                : [MetricWindow.Session, MetricWindow.Weekly];
+            Check(AlertRuleCatalog.AvailableWindows(provider.Id).SequenceEqual(windows),
+                $"{provider.Name} must expose its fixed catalog of stable window identifiers");
         }
         var alertNow = new DateTimeOffset(2024, 12, 26, 12, 0, 0, TimeSpan.Zero);
         var weeklyReset = alertNow.AddDays(2);
         var alertState = new ProviderState(definition, new() { Id = "opencode", Enabled = true })
         {
             Reading = new([
-                new("Sesión", "95%", 95, alertNow.AddHours(1)),
-                new("Semanal", "85%", 85, weeklyReset),
-                new("Mensual", "50%", 50, alertNow.AddDays(10))
+                new(MetricWindow.Session, 95, alertNow.AddHours(1)),
+                new(MetricWindow.Weekly, 85, weeklyReset),
+                new(MetricWindow.Monthly, 50, alertNow.AddDays(10))
             ])
         };
         var rules = new List<AlertRule> {
-            new("opencode", "Sesión", false, 80),
-            new("opencode", "Semanal", true, 80),
-            new("opencode", "Mensual", true, 80)
+            new("opencode", MetricWindow.Session, false, 80),
+            new("opencode", MetricWindow.Weekly, true, 80),
+            new("opencode", MetricWindow.Monthly, true, 80)
         };
         var alerts = new UsageAlertTracker();
         var firstAlerts = alerts.Check([alertState], rules, alertNow);
         Check(firstAlerts.Count == 1 && firstAlerts[0].Details.Count == 1
-            && firstAlerts[0].Details[0].StartsWith("Semanal 85%"), "Only enabled rules above their threshold must alert");
+            && firstAlerts[0].Details[0] is { Window: MetricWindow.Weekly, PercentText: "85%" },
+            "Only enabled rules above their threshold must alert");
         Check(alerts.Check([alertState], rules, alertNow).Count == 0, "The same reset window must not alert on every refresh");
         alertState.Reading = alertState.Reading with { Metrics = [
-            new("Sesión", "95%", 95, alertNow.AddHours(1)),
-            new("Semanal", "85%", 85, weeklyReset.AddDays(7)),
-            new("Mensual", "50%", 50, alertNow.AddDays(10))
+            new(MetricWindow.Session, 95, alertNow.AddHours(1)),
+            new(MetricWindow.Weekly, 85, weeklyReset.AddDays(7)),
+            new(MetricWindow.Monthly, 50, alertNow.AddDays(10))
         ] };
         Check(alerts.Check([alertState], rules, alertNow).Count == 1, "A new reset window must alert again");
         var sessionTracker = new UsageAlertTracker();
-        var sessionRules = rules.Select(rule => rule with { Enabled = rule.Label == "Sesión" }).ToList();
-        alertState.Reading = new([new("Sesión", "95%", 95, alertNow.AddHours(1))]);
+        var sessionRules = rules.Select(rule => rule with { Enabled = rule.Window == MetricWindow.Session }).ToList();
+        alertState.Reading = new([new(MetricWindow.Session, 95, alertNow.AddHours(1))]);
         var sessionAlerts = sessionTracker.Check([alertState], sessionRules, alertNow);
         Check(sessionAlerts.Count == 1 && sessionAlerts[0].Details.Count == 1
-            && sessionAlerts[0].Details[0].StartsWith("Sesión 95%"),
+            && sessionAlerts[0].Details[0] is { Window: MetricWindow.Session, PercentText: "95%" },
             "Session limits must be configurable per provider");
         alertState.Reading = alertState.Reading with { IsDemo = true };
         Check(alerts.Check([alertState], rules, alertNow).Count == 0, "Fictitious demo data must not raise alerts");
-        alertState.Reading = alertState.Reading with { IsDemo = false, Error = "sin conexión" };
+        alertState.Reading = alertState.Reading with { IsDemo = false, Error = new ProviderError(ErrorCode.NoConnection) };
         Check(alerts.Check([alertState], rules, alertNow).Count == 0, "Stale readings must not raise alerts");
-        alertState.Reading = new([new("Semanal", "82%", 82, null)]);
+        alertState.Reading = new([new(MetricWindow.Weekly, 82, null)]);
         Check(alerts.Check([alertState], rules, alertNow).Count == 1 && alerts.Check([alertState], rules, alertNow).Count == 0,
             "Metrics without a reset date must still alert once per period");
         alertState.Preference.AlertsEnabled = false;
-        alertState.Reading = new([new("Mensual", "95%", 95, alertNow.AddDays(3))]);
+        alertState.Reading = new([new(MetricWindow.Monthly, 95, alertNow.AddDays(3))]);
         var codex = Providers.All.Single(provider => provider.Id == "codex");
         var otherAlertState = new ProviderState(codex, new() { Id = codex.Id, Enabled = true })
         {
-            Reading = new([new("Semanal", "95%", 95, weeklyReset)])
+            Reading = new([new(MetricWindow.Weekly, 95, weeklyReset)])
         };
-        rules.Add(new(codex.Id, "Semanal", true, 80));
+        rules.Add(new(codex.Id, MetricWindow.Weekly, true, 80));
         Check(alerts.Check([alertState, otherAlertState], rules, alertNow).Select(notice => notice.ProviderId)
                 .SequenceEqual([codex.Id]), "Only the provider with alerts enabled must notify");
         alertState.Preference.AlertsEnabled = true;
@@ -188,34 +192,43 @@ internal static class ProviderTests
         var geminiState = new ProviderState(gemini, new() { Id = gemini.Id })
         {
             Reading = new([
-                new("Gemini · Sesión", "90%", 90, alertNow.AddHours(1)),
-                new("Gemini · Semanal", "99%", 99, weeklyReset, ShowInWidget: false),
-                new("Claude y GPT · Semanal", "100%", 100, weeklyReset),
-                new("Gemini · Mensual", "100%", 100)
+                new(MetricWindow.Session, 90, alertNow.AddHours(1), LabelKey: "gemini-session"),
+                new(MetricWindow.Weekly, 99, weeklyReset, ShowInWidget: false, LabelKey: "gemini-weekly"),
+                new(MetricWindow.PartnerWeekly, 100, weeklyReset, LabelKey: "partner-weekly"),
+                new("gemini-monthly", 100)
             ])
         };
-        AlertRule[] geminiRules = [new("gemini", "Sesión", true, 90), new("gemini", "Semanal", true, 90),
-            new("gemini", "Mensual", true, 90)];
+        AlertRule[] geminiRules = [new("gemini", MetricWindow.Session, true, 90),
+            new("gemini", MetricWindow.Weekly, true, 90), new("gemini", MetricWindow.Monthly, true, 90)];
         var geminiNotice = geminiAlerts.Check([geminiState], geminiRules, alertNow).Single();
-        Check(geminiNotice.Details.Count == 1 && geminiNotice.Details[0].StartsWith("Sesión 90%"),
+        Check(geminiNotice.Details.Count == 1
+            && geminiNotice.Details[0] is { Window: MetricWindow.Session, PercentText: "90%" },
             "Gemini must use short window rules and ignore hidden, partner and unsupported metrics");
-        geminiState.Reading = new([new("Gemini · Semanal", "90%", 90, weeklyReset)]);
-        Check(geminiAlerts.Check([geminiState], geminiRules, alertNow).Single().Details.Single().StartsWith("Semanal 90%"),
+        geminiState.Reading = new([new(MetricWindow.Weekly, 90, weeklyReset, LabelKey: "gemini-weekly")]);
+        Check(geminiAlerts.Check([geminiState], geminiRules, alertNow).Single().Details.Single()
+                is { Window: MetricWindow.Weekly, PercentText: "90%" },
             "A visible Gemini weekly metric must match the weekly rule");
 
         var morning = new DateTimeOffset(2026, 12, 26, 9, 0, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2026, 12, 26, 9, 0, 0)));
-        Check(UsageError.RetryMoment(morning, morning).StartsWith("las 09:00"), "Same-day retries must show only the local time");
-        Check(UsageError.RetryMoment(morning.AddDays(1), morning).StartsWith("mañana a las 09:00"),
-            "Next-day retries must show mañana and the local time");
-        Check(UsageError.RetryMoment(morning.AddDays(4), morning).Contains("el 30/12 a las 09:00"),
-            "Later retries must show the date and the local time");
+        Check(Texts.Describe(new ProviderError(ErrorCode.Limited, SourceKey.Claude, RetryAt: morning), morning)
+                == "Claude limitó las consultas hasta las 09:00",
+            "Same-day limited messages must show the real source and only the local time");
+        Check(Texts.Describe(new ProviderError(ErrorCode.Limited, SourceKey.Claude, RetryAt: morning.AddDays(1)), morning)
+                == "Claude limitó las consultas hasta mañana a las 09:00",
+            "Next-day limited messages must say mañana and the local time");
+        Check(Texts.Describe(new ProviderError(ErrorCode.Limited, SourceKey.Claude, RetryAt: morning.AddDays(4)), morning)
+                == "Claude limitó las consultas hasta el 30/12 a las 09:00",
+            "Later limited messages must show the date and the local time");
 
         // OpenCode en WSL: bash sale con 127 cuando no encuentra el CLI en $HOME/.opencode/bin.
-        Check(Providers.OpenCodeExitError("OpenCode en WSL", wsl: true, exitCode: 127) == "OpenCode no está instalado en WSL",
+        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, wsl: true, exitCode: 127).Message
+                == "OpenCode no está instalado en WSL",
             "Exit 127 from WSL must mean OpenCode is not installed in WSL");
-        Check(Providers.OpenCodeExitError("OpenCode en WSL", wsl: true, exitCode: 1) == "OpenCode en WSL no devolvió los límites",
+        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, wsl: true, exitCode: 1).Message
+                == "OpenCode en WSL no devolvió los límites",
             "Other WSL exit codes must stay as missing limits");
-        Check(Providers.OpenCodeExitError("OpenCode en Windows", wsl: false, exitCode: 127) == "OpenCode en Windows no devolvió los límites",
+        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWindows, wsl: false, exitCode: 127).Message
+                == "OpenCode en Windows no devolvió los límites",
             "Exit 127 must only mean not installed for WSL");
         Exception? exitFailure = null;
         try { await Providers.RunOpenCodeAsync("cmd.exe", ["/c", "exit", "127"]); }
@@ -257,10 +270,14 @@ internal static class ProviderTests
         """;
         var parsed = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 11, 29, 11, 0, 0, TimeSpan.Zero));
         Check(parsed.Error is null && parsed.Metrics.Count == 4, "Gemini must parse 4 metrics (Gemini + Claude/GPT)");
-        Check(parsed.Metrics[0] is { Label: "Gemini · Sesión", Text: "8%", ShowInWidget: true }, "Gemini session metric mismatch");
-        Check(parsed.Metrics[1] is { Label: "Gemini · Semanal", Text: "4%", ShowInWidget: true }, "Gemini weekly metric mismatch");
-        Check(parsed.Metrics[2] is { Label: "Claude y GPT · Sesión", Text: "5%", ShowInWidget: false }, "Claude/GPT session must be popup-only");
-        Check(parsed.Metrics[3] is { Label: "Claude y GPT · Semanal", Text: "8%", ShowInWidget: false }, "Claude/GPT weekly must be popup-only");
+        Check(parsed.Metrics[0] is { Window: MetricWindow.Session, Label: "Gemini · Sesión", Text: "8%", ShowInWidget: true },
+            "Gemini session metric mismatch");
+        Check(parsed.Metrics[1] is { Window: MetricWindow.Weekly, Label: "Gemini · Semanal", Text: "4%", ShowInWidget: true },
+            "Gemini weekly metric mismatch");
+        Check(parsed.Metrics[2] is { Window: MetricWindow.PartnerSession, Label: "Claude y GPT · Sesión", Text: "5%", ShowInWidget: false },
+            "Claude/GPT session must be popup-only");
+        Check(parsed.Metrics[3] is { Window: MetricWindow.PartnerWeekly, Label: "Claude y GPT · Semanal", Text: "8%", ShowInWidget: false },
+            "Claude/GPT weekly must be popup-only");
         Check(parsed.Metrics[0].ResetAt == new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero), "Gemini reset time must be kept");
         var afterReset = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
         Check(afterReset.Metrics.All(m => m.Percent == 0), "Expired reset windows must clamp used percent to 0");
@@ -278,7 +295,7 @@ internal static class ProviderTests
             Check(fromProcess.Error is null && fromProcess.Metrics.Count == 4, "Gemini must read the /usage payload from agy's stdout");
             var apiKeyMode = await AntigravityUsageSource.ReadFromProcessAsync(
                 new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "exit", "2" } });
-            Check(apiKeyMode.Error == "agy usa una API key, que no informa de cuotas",
+            Check(apiKeyMode.Error?.Message == "agy usa una API key, que no informa de cuotas",
                 "agy exit code 2 (API key mode) must explain the missing account quota without prescribing Google");
 
             System.Diagnostics.ProcessStartInfo FakeAgy(params string[] arguments)
@@ -294,8 +311,8 @@ internal static class ProviderTests
             var oauthWait = await AntigravityUsageSource.ReadFromProcessAsync(
                 FakeAgy("interactive-log", interactiveLog), TimeSpan.FromSeconds(10), interactiveLog);
             Check(oauthWait.Error is { } oauthError
-                && oauthError == "Sesión de Antigravity no iniciada"
-                && !oauthError.Contains("Google", StringComparison.OrdinalIgnoreCase)
+                && oauthError.Message == "Sesión de Antigravity no iniciada"
+                && !oauthError.Message.Contains("Google", StringComparison.OrdinalIgnoreCase)
                 && oauthTimer.Elapsed < TimeSpan.FromSeconds(5),
                 "The exact 'triggering interactive OAuth' log line must end promptly with a short session message");
 
@@ -342,11 +359,11 @@ internal static class ProviderTests
                 "A silent agy wait must hit the total deadline");
 
             var network = await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("network"), TimeSpan.FromSeconds(10));
-            Check(network.Error == "Sin conexión con Antigravity",
+            Check(network.Error?.Message == "Sin conexión con Antigravity",
                 "A network failure must stay distinguishable from a missing session");
 
             var processError = await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("error"), TimeSpan.FromSeconds(10));
-            Check(processError.Error == "agy terminó con un error",
+            Check(processError.Error?.Message == "agy terminó con un error",
                 "A process failure must stay distinguishable from a missing session");
         }
         finally { Directory.Delete(agyDir, true); }
@@ -364,6 +381,7 @@ internal static class ProviderTests
 
     public static void Preview(string directory)
     {
+        Localization.SetLanguage(AppLanguage.Spanish);
         Exception? failure = null;
         var thread = new Thread(() => {
             try
@@ -373,14 +391,18 @@ internal static class ProviderTests
                 Directory.CreateDirectory(directory);
                 var states = Providers.All.Select(d => new ProviderState(d, new() { Id = d.Id, Enabled = true }) {
                     UpdatedAt = DateTimeOffset.Now,
-                    Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(1).AddHours(1))])
+                    Reading = new([new(MetricWindow.Session, 30, DateTimeOffset.Now.AddHours(2)),
+                        new(MetricWindow.Weekly, 75, DateTimeOffset.Now.AddDays(1).AddHours(1))])
                 }).ToArray();
                 states.Single(s => s.Definition.Id == "claude").Reading = states.Single(s => s.Definition.Id == "claude").Reading with {
-                    Error = "limitado hasta 14:30", RetryAt = DateTimeOffset.Now.AddMinutes(10)
+                    Error = new ProviderError(ErrorCode.Limited, "Claude", RetryAt: DateTimeOffset.Now.AddMinutes(10)),
+                    RetryAt = DateTimeOffset.Now.AddMinutes(10)
                 };
                 states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
                 var openCode = states.Single(s => s.Definition.Id == "opencode");
-                openCode.Reading = new([new("Sesión", "30%", 30, DateTimeOffset.Now.AddHours(2)), new("Semanal", "75%", 75, DateTimeOffset.Now.AddDays(3)), new("Mensual", "50%", 50, DateTimeOffset.Now.AddDays(12))]);
+                openCode.Reading = new([new(MetricWindow.Session, 30, DateTimeOffset.Now.AddHours(2)),
+                    new(MetricWindow.Weekly, 75, DateTimeOffset.Now.AddDays(3)),
+                    new(MetricWindow.Monthly, 50, DateTimeOffset.Now.AddDays(12))]);
                 using var form = new ConfigurationForm(states, null, WidgetLayout.SingleRow, true, (_, _) => { }) { Opacity = 0, ShowInTaskbar = false };
                 form.Show();
                 Application.DoEvents();
@@ -434,7 +456,7 @@ internal static class ProviderTests
                     "Respect the Windows setting that scrolls one page at a time");
                 panel.ScrollTo(bottomOffset);
                 states[0].Reading = states[0].Reading with {
-                    Metrics = states[0].Reading.Metrics.Select(metric => metric with { Text = "91%", Percent = 91 }).ToArray()
+                    Metrics = states[0].Reading.Metrics.Select(metric => metric with { Percent = 91 }).ToArray()
                 };
                 panel.UpdateReading(states, true);
                 Check(panel.AccessibleDescription!.Contains("91%"), "Refresh must update the rendered content");
@@ -522,9 +544,10 @@ internal static class ProviderTests
                     "Short details must fit their content and align above the cursor within the working area");
                 Check(panel.AccessibleDescription!.Contains("Esperando la primera consulta…"),
                     "Providers without readings must show a waiting message");
-                sample.Reading = new([], string.Join(' ', Enumerable.Repeat("Error de conexión", 14)));
+                sample.Reading = new([], new ProviderError(ErrorCode.Unrecognized,
+                    string.Join(' ', Enumerable.Repeat("Error de conexión", 14))));
                 panel.UpdateReading([sample], false);
-                Check(panel.Height > shortHeight && panel.AccessibleDescription!.Contains(sample.Reading.Error!),
+                Check(panel.Height > shortHeight && panel.AccessibleDescription!.Contains(sample.Reading.Error!.Message),
                     "Long errors must wrap and grow the panel");
                 using var themeImage = new Bitmap(panel.Width, panel.Height);
                 var panelBounds = new Rectangle(Point.Empty, themeImage.Size);
@@ -535,14 +558,19 @@ internal static class ProviderTests
                 panel.DrawToBitmap(themeImage, panelBounds);
                 Check(themeImage.GetPixel(5, 5).R == 249, "Forced light theme must apply to the existing window");
                 form.Close();
+                var now = new DateTimeOffset(2024, 12, 26, 12, 0, 0,
+                    TimeZoneInfo.Local.GetUtcOffset(new DateTime(2024, 12, 26, 12, 0, 0)));
                 var single = UsageAlertText.Build([
-                    new("opencode", "OpenCode Go", ["Semanal 85% · Reinicio lun 30/12 23:59", "Mensual 82%"])
-                ]);
+                    new("opencode", "OpenCode Go", [
+                        new(MetricWindow.Weekly, "85%", new DateTimeOffset(2024, 12, 30, 23, 59, 0, now.Offset)),
+                        new(MetricWindow.Monthly, "82%", null)
+                    ])
+                ], now);
                 Check(single.Title == "OpenCode Go: cerca del límite", "A single-provider notification names the provider");
                 Check(single.Body == "Semanal 85% · Reinicio lun 30/12 23:59\nMensual 82%", "Each window goes on its own line");
                 var several = UsageAlertText.Build([
-                    new("claude", "Claude", ["Semanal 91%"]),
-                    new("codex", "Codex", ["Sesión 95%"])
+                    new("claude", "Claude", [new(MetricWindow.Weekly, "91%", null)]),
+                    new("codex", "Codex", [new(MetricWindow.Session, "95%", null)])
                 ]);
                 Check(several.Title == "Cerca del límite de uso", "Several providers share a generic title");
                 Check(several.Body == "Claude · Semanal 91%\nCodex · Sesión 95%", "Each line names its provider");
@@ -553,7 +581,8 @@ internal static class ProviderTests
                 string? previewProvider = null;
                 IReadOnlyList<AlertRule> previewRules = [];
 #endif
-                states.Single(s => s.Definition.Id == "gemini").Reading = new([new("Gemini · Semanal", "4%", 4)]);
+                states.Single(s => s.Definition.Id == "gemini").Reading =
+                    new([new(MetricWindow.Weekly, 4, LabelKey: "gemini-weekly")]);
                 using var editor = new ConfigurationForm(states, null, WidgetLayout.TwoRows, true, (preferences, startup) => {
                     savedSettings = preferences;
                     savedStartup = startup;
@@ -591,7 +620,7 @@ internal static class ProviderTests
                     "Configuration must only list active providers");
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
                 var geminiItem = list.Items.Cast<ListViewItem>().Single(item => item.Text == "Antigravity");
-                Check(geminiItem.SubItems[2].Text == "S 90% · W 90%", "Gemini must start with every window active at 90 %");
+                Check(geminiItem.SubItems[2].Text == "S 90% · 7d 90%", "Gemini must start with every window active at 90 %");
                 geminiItem.Selected = true;
                 Application.DoEvents();
                 var limits = Descendants(tabs.TabPages[0]).OfType<GroupBox>().Single();
@@ -633,7 +662,7 @@ internal static class ProviderTests
                 tabs.SelectedIndex = 0;
                 Application.DoEvents();
                 Check(list.Items[openCodeIndex - 1] == openCodeItem && openCodeItem.Selected && !openCodeItem.Checked
-                    && receive.Checked && openCodeItem.SubItems[2].Text == "S 90% · W 90% · M 90%",
+                    && receive.Checked && openCodeItem.SubItems[2].Text == "S 90% · 7d 90% · M 90%",
                     "Moving or hiding a provider must preserve its alert settings");
                 Check(limits.Text == "Avisos de OpenCode Go", "The selected provider must show its limits");
                 var limitChecks = Descendants(limits).OfType<CheckBox>().Where(check => check != receive).ToArray();
@@ -650,10 +679,10 @@ internal static class ProviderTests
                     && sessionPercent.Minimum == 1 && sessionPercent.Maximum == 100,
                     "Every limit must start active at the default threshold");
                 session.Checked = false;
-                Check(!sessionPercent.Enabled && sessionPercent.Value == 90 && openCodeItem.SubItems[2].Text == "W 90% · M 90%",
+                Check(!sessionPercent.Enabled && sessionPercent.Value == 90 && openCodeItem.SubItems[2].Text == "7d 90% · M 90%",
                     "Inactive limits must keep their threshold and disable their inputs");
                 session.Checked = true;
-                Check(openCodeItem.SubItems[2].Text == "S 90% · W 90% · M 90%", "The summary must follow window order");
+                Check(openCodeItem.SubItems[2].Text == "S 90% · 7d 90% · M 90%", "The summary must follow window order");
                 foreach (var check in limitChecks) check.Checked = false;
                 Check(openCodeItem.SubItems[2].Text == "—", "Missing active limit summary");
                 session.Checked = true;
@@ -669,7 +698,7 @@ internal static class ProviderTests
                 var previewButton = controls.OfType<Button>().Single(b => b.Text == "Probar aviso");
                 Check(previewButton.Enabled, "The alert preview must be available for the selected provider");
                 previewButton.PerformClick();
-                Check(previewProvider == "opencode" && previewRules.SequenceEqual([new AlertRule("opencode", "Sesión", true, 92)]),
+                Check(previewProvider == "opencode" && previewRules.SequenceEqual([new AlertRule("opencode", MetricWindow.Session, true, 92)]),
                     "Alert preview must use the selected provider and its current active rules");
 #else
                 Check(!controls.OfType<Button>().Any(b => b.Text == "Probar aviso"), "Release must omit the preview button");
@@ -687,18 +716,49 @@ internal static class ProviderTests
                 Check(!receive.Checked
                     && Descendants(limits).OfType<NumericUpDown>().Single(n => n.AccessibleName == "Umbral de Sesión").Value == 92,
                     "Changing the selected provider must preserve edited thresholds");
+                var languageSelector = controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Idioma");
+                Check(languageSelector.Items.Cast<object>().Select(item => item.ToString())
+                    .SequenceEqual(["Español", "English"]),
+                    "Language selector must offer exactly Spanish and English");
+                Check(languageSelector.SelectedIndex
+                    == (Localization.Language == AppLanguage.Spanish ? 0 : 1),
+                    "The language selector must start on the current language without a Windows option");
+                var selectedLanguage = languageSelector.SelectedIndex == 1 ? 0 : 1;
+                languageSelector.SelectedIndex = selectedLanguage;
                 controls.OfType<Button>().Single(b => b.Text == "Guardar").PerformClick();
                 var saved = savedSettings?.Providers;
                 Check(savedSettings?.DarkMode == true && savedStartup == false, "Configuration UI failed to save theme or startup");
                 Check(savedSettings?.Layout == WidgetLayout.SingleRow, "Configuration UI failed to save the selected layout");
+                Check(savedSettings?.Language
+                    == (selectedLanguage == 1 ? AppLanguage.English : AppLanguage.Spanish),
+                    "Configuration UI failed to save the selected language");
                 Check(saved?.Single(p => p.Id == "opencode").AlertsEnabled == false
                     && saved.Where(p => p.Id != "opencode").All(p => p.AlertsEnabled),
                     "Configuration UI failed to save per-provider alert preferences");
-                Check(savedSettings?.EffectiveAlertRules.Contains(new AlertRule("opencode", "Sesión", true, 92)) == true
-                    && savedSettings.EffectiveAlertRules.Contains(new AlertRule("opencode", "Mensual", false, 90)),
+                Check(savedSettings?.EffectiveAlertRules.Contains(new AlertRule("opencode", MetricWindow.Session, true, 92)) == true
+                    && savedSettings.EffectiveAlertRules.Contains(new AlertRule("opencode", MetricWindow.Monthly, false, 90)),
                     "Configuration UI failed to save edited limit rules");
                 Check(saved is not null && saved.All(p => !p.Enabled) && saved[openCodeIndex - 1].Id == "opencode",
                     "Configuration UI must preserve provider order and hidden state");
+
+                TrayPreferences? unchangedSettings = null;
+                using (var unchanged = new ConfigurationForm(states, null, WidgetLayout.SingleRow, false,
+                    (preferences, _) => unchangedSettings = preferences,
+                    language: AppLanguage.English) { Opacity = 0, ShowInTaskbar = false })
+                {
+                    unchanged.Show();
+                    Application.DoEvents();
+                    var unchangedSelector = Descendants(unchanged).OfType<ComboBox>()
+                        .Single(combo => combo.AccessibleName == "Idioma");
+                    Check(unchangedSelector.Items.Cast<object>().Select(item => item.ToString())
+                        .SequenceEqual(["Español", "English"]),
+                        "Language selector must offer exactly Spanish and English");
+                    Check(unchangedSelector.SelectedIndex == 1,
+                        "The language selector must show the current language");
+                    Descendants(unchanged).OfType<Button>().Single(button => button.Text == "Guardar").PerformClick();
+                }
+                Check(unchangedSettings?.Language == AppLanguage.English,
+                    "Saving other settings without touching the selector must keep the displayed language");
             }
             catch (Exception error) { failure = error; }
         });

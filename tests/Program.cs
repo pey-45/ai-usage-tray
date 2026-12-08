@@ -93,7 +93,7 @@ if (args.FirstOrDefault() == "--fake-agy")
 if (args.FirstOrDefault() == "--live")
 {
     var live = await CodexUsageSource.ReadAsync();
-    if (live.Error is not null) throw new Exception(live.Error);
+    if (live.Error is not null) throw new Exception(live.Error.Message);
     Console.WriteLine($"Live OK: 5h={live.Session?.Percent}, week={live.Week?.Percent}");
     return;
 }
@@ -147,6 +147,7 @@ foreach (var mode in new[] { "eof", "error", "hang" })
 Console.WriteLine("OK: windows, model selection, handshake, notifications, stderr, EOF, RPC errors and timeout.");
 await ProviderTests.RunAsync();
 WidgetTests.Run();
+LocalizationTests.Run();
 
 internal static class NativeProbe
 {

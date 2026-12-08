@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
@@ -13,7 +12,7 @@ internal sealed record UsageReading(
     UsageWindow? Session = null,
     UsageWindow? Week = null,
     DateTimeOffset? Timestamp = null,
-    string? Error = null,
+    ProviderError? Error = null,
     DateTimeOffset? RetryAt = null);
 
 internal static class UsageSources
@@ -47,46 +46,46 @@ internal static class UsageSources
                 usage = await RequestClaudeUsageAsync(credentials.Token);
             }
 
-            return usage ?? new(Error: "Sesión de Claude Code caducada");
+            return usage ?? new(Error: new(ErrorCode.SessionExpired));
         }
         catch (FileNotFoundException)
         {
-            return new(Error: "Sesión de Claude Code no iniciada");
+            return new(Error: new(ErrorCode.SessionNotStarted, SourceKey.ClaudeCode));
         }
         catch (DirectoryNotFoundException)
         {
-            return new(Error: "Sesión de Claude Code no iniciada");
+            return new(Error: new(ErrorCode.SessionNotStarted, SourceKey.ClaudeCode));
         }
         catch (UnauthorizedAccessException)
         {
-            return new(Error: "Sin permiso para leer las credenciales de Claude Code");
+            return new(Error: new(ErrorCode.NoPermissionRead));
         }
         catch (IOException)
         {
-            return new(Error: "Las credenciales de Claude Code están bloqueadas por otro programa");
+            return new(Error: new(ErrorCode.CredentialsLocked));
         }
         catch (Win32Exception)
         {
-            return new(Error: "Claude Code no está instalado");
+            return new(Error: new(ErrorCode.NotInstalled, SourceKey.ClaudeCode));
         }
         catch (TimeoutException)
         {
-            return new(Error: "Claude Code no respondió a tiempo");
+            return new(Error: new(ErrorCode.Timeout, SourceKey.ClaudeCode));
         }
         catch (OperationCanceledException)
         {
-            return new(Error: "El servidor de Claude no respondió a tiempo");
+            return new(Error: new(ErrorCode.ServerTimeout));
         }
         catch (HttpRequestException error)
         {
             return new(Error: error.StatusCode is { } status
-                ? $"Error del servidor de Claude (HTTP {(int)status})"
-                : "Sin conexión con el servidor de Claude");
+                ? new(ErrorCode.HttpError, Status: (int)status)
+                : new(ErrorCode.NoConnection));
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException)
         {
-            return new(Error: "Respuesta de Claude no reconocida");
+            return new(Error: new(ErrorCode.Unrecognized, SourceKey.Claude));
         }
     }
 
@@ -170,7 +169,7 @@ internal static class UsageSources
             var retryAt = retryAfter?.Delta is { } delay
                 ? now + delay
                 : retryAfter?.Date ?? now.AddMinutes(15);
-            return new(Error: UsageError.Limited("Claude limitó las consultas", retryAt, now), RetryAt: retryAt);
+            return new(Error: new(ErrorCode.Limited, SourceKey.Claude, RetryAt: retryAt), RetryAt: retryAt);
         }
 
         response.EnsureSuccessStatusCode();

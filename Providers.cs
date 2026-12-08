@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -9,32 +8,17 @@ namespace UsageTray;
 internal sealed record ProviderDefinition(string Id, string Name, string Initials, bool NeedsKey,
     string? IconPrefix = null);
 
-internal sealed record UsageMetric(string Label, string Text, double? Percent = null, DateTimeOffset? ResetAt = null,
-    bool ShowInWidget = true);
-internal sealed record ProviderReading(IReadOnlyList<UsageMetric> Metrics, string? Error = null, DateTimeOffset? RetryAt = null,
-    bool IsDemo = false);
-
-internal static class UsageError
+internal sealed record UsageMetric(string Window, double? Percent = null, DateTimeOffset? ResetAt = null,
+    bool ShowInWidget = true, string? LabelKey = null)
 {
-    // Hora local concreta; añade el día cuando el reintento no cae hoy.
-    public static string RetryMoment(DateTimeOffset retryAt, DateTimeOffset? now = null)
-    {
-        var target = retryAt.ToLocalTime();
-        var today = (now ?? DateTimeOffset.Now).ToLocalTime().Date;
-        string time = target.ToString("HH:mm", CultureInfo.InvariantCulture);
-        if (target.Date == today)
-            return $"las {time}";
-        if (target.Date == today.AddDays(1))
-            return $"mañana a las {time}";
-        string date = target.Year == today.Year
-            ? target.ToString("dd/MM", CultureInfo.InvariantCulture)
-            : target.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture);
-        return $"el {date} a las {time}";
-    }
-
-    public static string Limited(string reason, DateTimeOffset retryAt, DateTimeOffset? now = null) =>
-        $"{reason} hasta {RetryMoment(retryAt, now)}";
+    [JsonIgnore]
+    public string Label => Texts.MetricLabel(LabelKey ?? Window);
+    [JsonIgnore]
+    public string Text => Percent is { } percent
+        ? $"{Math.Round(percent, MidpointRounding.AwayFromZero):0}%" : "--";
 }
+internal sealed record ProviderReading(IReadOnlyList<UsageMetric> Metrics, ProviderError? Error = null,
+    DateTimeOffset? RetryAt = null, bool IsDemo = false);
 
 internal sealed class ProviderState(ProviderDefinition definition, ProviderPreference preference, ProviderQueries? queries = null)
 {
@@ -46,10 +30,10 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
     public ProviderQueries Queries { get; } = queries ?? new ProviderQueries();
     private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id is "claude" or "opencode" ? 5 : 1);
     private TimeSpan? _interval;
-    public string DisplayName => Reading.IsDemo ? $"{Definition.Name} (demo)" : Definition.Name;
+    public string DisplayName => Reading.IsDemo ? $"{Definition.Name} {Texts.Demo}" : Definition.Name;
     public string Status => ConnectionStatus(Reading, UpdatedAt is not null);
     public static string ConnectionStatus(ProviderReading reading, bool read) =>
-        reading.Error is null && (read || reading.IsDemo) ? "Conectado" : "No conectado";
+        reading.Error is null && (read || reading.IsDemo) ? Texts.Connected : Texts.NotConnected;
     public bool ShouldRead(DateTimeOffset now, bool manual) => Preference.Enabled && Queries.CanRead(now) && (manual || now >= DueAt);
 
     public void ScheduleNext(ProviderReading reading, DateTimeOffset startedAt, DateTimeOffset completedAt)
@@ -73,8 +57,8 @@ internal sealed class ProviderQueries
     {
         var now = DateTimeOffset.Now;
         if (IsBlocked(now))
-            return new([], UsageError.Limited($"{definition.Name} limitó las consultas", BlockedUntil, now), BlockedUntil);
-        if (_inProgress) return new([], "Consulta en curso");
+            return new([], new(ErrorCode.Limited, definition.Name, RetryAt: BlockedUntil), BlockedUntil);
+        if (_inProgress) return new([], new(ErrorCode.InProgress));
 
         _inProgress = true;
         try
@@ -96,10 +80,11 @@ internal sealed class ProviderPreference
 
 internal enum WidgetLayout { SingleRow, TwoRows }
 
-internal sealed record AlertRule(string ProviderId, string Label, bool Enabled, int Percent);
+internal sealed record AlertRule(string ProviderId, string Window, bool Enabled, int Percent);
 
 internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool? DarkMode = null,
-    WidgetLayout Layout = WidgetLayout.SingleRow, List<AlertRule>? AlertRules = null)
+    WidgetLayout Layout = WidgetLayout.SingleRow, List<AlertRule>? AlertRules = null,
+    AppLanguage Language = AppLanguage.English)
 {
     [JsonIgnore]
     public IReadOnlyList<AlertRule> EffectiveAlertRules =>
@@ -111,26 +96,61 @@ internal static class ProviderSettings
     internal static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "settings.json");
 
+    public static AppLanguage LoadLanguageOrDefault()
+    {
+        try { return Load().Language; }
+        catch { return Localization.Detect(); }
+    }
+
     public static TrayPreferences Load(string? path = null)
     {
         path ??= FilePath;
-        if (!File.Exists(path)) return new(Normalize([]));
+        if (!File.Exists(path)) return new(Normalize([]), Language: Localization.Detect());
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var root = document.RootElement;
         if (root.ValueKind == JsonValueKind.Array)
-            return new(Normalize(root.Deserialize<List<ProviderPreference>>()!));
+            return new(Normalize(root.Deserialize<List<ProviderPreference>>()!), Language: Localization.Detect());
         var settings = root.Deserialize<TrayPreferences>() ?? throw new JsonException("Configuración vacía.");
         var providers = Normalize(settings.Providers ?? []);
         if (root.TryGetProperty("AlertsEnabled", out var enabled) && enabled.ValueKind == JsonValueKind.False)
             foreach (var provider in providers)
                 provider.AlertsEnabled = false;
-        var rules = settings.AlertRules;
+        List<AlertRule>? rules = null;
+        // Las versiones anteriores guardaban "Label" con textos en español.
+        if (root.TryGetProperty("AlertRules", out var rulesElement) && rulesElement.ValueKind == JsonValueKind.Array)
+            rules = ReadRules(rulesElement);
         if (rules is null && root.TryGetProperty("AlertPercent", out var percent)
             && percent.ValueKind == JsonValueKind.Number && percent.TryGetInt32(out int threshold))
             rules = AlertRuleCatalog.Defaults(providers, threshold);
-        else if (rules is not null)
+        if (rules is not null)
             rules = AlertRuleCatalog.Normalize(rules);
-        return settings with { Providers = providers, AlertRules = rules };
+        // Sin idioma guardado se usa el detectado; los valores no válidos ya los resuelve el conversor.
+        var language = root.TryGetProperty("Language", out _) ? settings.Language : Localization.Detect();
+        return settings with { Providers = providers, AlertRules = rules, Language = language };
+    }
+
+    private static List<AlertRule> ReadRules(JsonElement element)
+    {
+        var rules = new List<AlertRule>();
+        foreach (var item in element.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            string? providerId = Text(item, "ProviderId");
+            string? window = Text(item, "Window") ?? Text(item, "Label");
+            if (providerId is null || window is null) continue;
+            bool enabled = !item.TryGetProperty("Enabled", out var enabledElement)
+                || enabledElement.ValueKind != JsonValueKind.False;
+            int percent = AlertRuleCatalog.DefaultPercent;
+            if (item.TryGetProperty("Percent", out var percentElement)
+                && percentElement.ValueKind == JsonValueKind.Number && percentElement.TryGetInt32(out int value))
+                percent = value;
+            rules.Add(new(providerId, window, enabled, percent));
+        }
+        return rules;
+
+        static string? Text(JsonElement item, string name) =>
+            item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                ? value.GetString() : null;
     }
 
     internal static List<ProviderPreference> Normalize(IEnumerable<ProviderPreference> saved)
@@ -167,7 +187,6 @@ internal static class Providers
     // El CLI de OpenCode consulta los límites con su propia sesión.
     private const string OpenCodeDistribution = "Ubuntu";
     private const string OpenCodeUsageRoute = "/api/experimental/usage/limits";
-    private const string OpenCodeNotInstalledWsl = "OpenCode no está instalado en WSL";
     private static readonly TimeSpan OpenCodeTimeout = TimeSpan.FromSeconds(30);
 
     public static async Task<ProviderReading> ReadAsync(ProviderDefinition definition)
@@ -184,7 +203,7 @@ internal static class Providers
         }
         catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
                                       or FormatException or ArgumentException or OverflowException)
-        { return new([], "Respuesta del proveedor no reconocida"); }
+        { return new([], new(ErrorCode.UnrecognizedProvider)); }
     }
 
     public static async Task<ProviderReading> ReadOpenCodeLocalAsync()
@@ -193,17 +212,17 @@ internal static class Providers
         if (FindOpenCodeExecutable() is { } executable)
         {
             windows = await ReadOpenCodeCliAsync(executable, ["api", "GET", OpenCodeUsageRoute],
-                "OpenCode en Windows");
+                SourceKey.OpenCodeWindows);
             if (windows.Error is null) return windows;
         }
 
         var wsl = await ReadOpenCodeCliAsync(FindWslExecutable(),
             ["-d", OpenCodeDistribution, "--", "bash", "-c",
                 $"OPENCODE_DISABLE_AUTOUPDATE=1 exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"],
-            "OpenCode en WSL", wsl: true);
+            SourceKey.OpenCodeWsl, wsl: true);
         if (wsl.Error is null) return wsl;
-        if (wsl.Error == OpenCodeNotInstalledWsl)
-            return windows ?? new([], "OpenCode no está instalado en Windows ni en WSL");
+        if (wsl.Error.Code == ErrorCode.OpenCodeNotInstalledWsl)
+            return windows ?? new([], new(ErrorCode.OpenCodeNotInstalled));
         return windows ?? wsl;
     }
 
@@ -252,12 +271,12 @@ internal static class Providers
         catch (Win32Exception error)
         {
             return new([], error.NativeErrorCode is 2 or 3 && wsl
-                ? OpenCodeNotInstalledWsl
-                : $"No se pudo ejecutar {source}");
+                ? new(ErrorCode.OpenCodeNotInstalledWsl)
+                : new(ErrorCode.CannotRun, source));
         }
         catch (TimeoutException)
         {
-            return new([], $"{source} no respondió a tiempo");
+            return new([], new(ErrorCode.Timeout, source));
         }
         catch (OpenCodeExitException error)
         {
@@ -266,17 +285,19 @@ internal static class Providers
         catch (Exception error) when (error is JsonException or FormatException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
         {
-            return new([], $"Respuesta de {source} no reconocida");
+            return new([], new(ErrorCode.Unrecognized, source));
         }
         catch (InvalidOperationException)
         {
-            return new([], $"{source} no devolvió los límites");
+            return new([], new(ErrorCode.NoLimits, source));
         }
     }
 
     // En WSL, bash sale con 127 cuando no encuentra el CLI de OpenCode.
-    internal static string OpenCodeExitError(string source, bool wsl, int exitCode) =>
-        exitCode == 127 && wsl ? OpenCodeNotInstalledWsl : $"{source} no devolvió los límites";
+    internal static ProviderError OpenCodeExitError(string source, bool wsl, int exitCode) =>
+        exitCode == 127 && wsl
+            ? new(ErrorCode.OpenCodeNotInstalledWsl)
+            : new(ErrorCode.NoLimits, source);
 
     internal static async Task<string> RunOpenCodeAsync(string executable, string[] arguments)
     {
@@ -315,9 +336,9 @@ internal static class Providers
     private static ProviderReading? DemoReading(string id, DateTimeOffset now) => id switch
     {
         "opencode" => new([
-            Percentage("Sesión", 91, now.AddHours(2)),
-            Percentage("Semanal", 78, now.AddDays(3)),
-            Percentage("Mensual", 36, now.AddDays(12))
+            Percentage(MetricWindow.Session, 91, now.AddHours(2)),
+            Percentage(MetricWindow.Weekly, 78, now.AddDays(3)),
+            Percentage(MetricWindow.Monthly, 36, now.AddDays(12))
         ], IsDemo: true),
         _ => null
     };
@@ -325,8 +346,8 @@ internal static class Providers
     internal static ProviderReading FromWindows(UsageReading reading)
     {
         var metrics = new List<UsageMetric>();
-        if (reading.Session is { } session) metrics.Add(Percentage("Sesión", session.Percent, session.ResetAt));
-        if (reading.Week is { } week) metrics.Add(Percentage("Semanal", week.Percent, week.ResetAt));
+        if (reading.Session is { } session) metrics.Add(Percentage(MetricWindow.Session, session.Percent, session.ResetAt));
+        if (reading.Week is { } week) metrics.Add(Percentage(MetricWindow.Weekly, week.Percent, week.ResetAt));
         return new(metrics, reading.Error, reading.RetryAt);
     }
 
@@ -338,7 +359,8 @@ internal static class Providers
             throw new KeyNotFoundException("usage");
 
         var metrics = new List<UsageMetric>();
-        foreach (var (id, label) in new[] { ("rolling", "Sesión"), ("weekly", "Semanal"), ("monthly", "Mensual") })
+        foreach (var (id, windowKey) in new[] {
+                     ("rolling", MetricWindow.Session), ("weekly", MetricWindow.Weekly), ("monthly", MetricWindow.Monthly) })
         {
             if (!usage.TryGetProperty(id, out var window) || window.ValueKind == JsonValueKind.Null) continue;
             var percent = window.GetProperty("percent").GetDouble();
@@ -347,16 +369,16 @@ internal static class Providers
                 reset = value.ValueKind == JsonValueKind.Number
                     ? DateTimeOffset.FromUnixTimeMilliseconds(value.GetInt64())
                     : value.GetDateTimeOffset();
-            metrics.Add(Percentage(label, percent, reset));
+            metrics.Add(Percentage(windowKey, percent, reset));
         }
         return metrics.Count == 0
-            ? new([], "OpenCode Go no devolvió límites")
+            ? new([], new(ErrorCode.OpenCodeNoLimits))
             : new(metrics);
     }
 
-    private static UsageMetric Percentage(string label, double percent, DateTimeOffset? reset) =>
+    private static UsageMetric Percentage(string window, double percent, DateTimeOffset? reset) =>
         double.IsFinite(percent) && percent >= 0 && percent <= 100
-            ? new(label, $"{Math.Round(percent, MidpointRounding.AwayFromZero):0}%", percent, reset)
+            ? new(window, percent, reset)
             : throw new FormatException("Porcentaje inválido.");
 
     internal sealed class OpenCodeExitException(int exitCode) : Exception
