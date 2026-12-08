@@ -42,54 +42,54 @@ internal static class LocalizationTests
         try
         {
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("es-ES");
-            var preferences = new TrayPreferences(ProviderSettings.Normalize([]), Language: AppLanguage.English);
-            ProviderSettings.Save(preferences, temporary);
+            var preferences = new TrayPreferences(SettingsStore.Normalize([]), Language: AppLanguage.English);
+            SettingsStore.Save(preferences, temporary);
             Check(File.ReadAllText(temporary).Contains("\"Language\": \"English\"", StringComparison.Ordinal),
                 "Saved settings must write English explicitly");
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.English,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.English,
                 "An explicit English language preference must survive a save and reload");
 
-            ProviderSettings.Save(preferences with { Language = AppLanguage.Spanish }, temporary);
+            SettingsStore.Save(preferences with { Language = AppLanguage.Spanish }, temporary);
             Check(File.ReadAllText(temporary).Contains("\"Language\": \"Spanish\"", StringComparison.Ordinal),
                 "Saved settings must accept Spanish");
 
             File.WriteAllText(temporary, """{"Providers":[{"Id":"claude","Enabled":true}]}""");
-            var withoutLanguage = ProviderSettings.Load(temporary);
+            var withoutLanguage = SettingsStore.Load(temporary);
             Check(withoutLanguage.Language == AppLanguage.Spanish,
                 "Settings without a language must use the detected Windows language");
-            Check(withoutLanguage.Providers.Count == Providers.All.Length,
+            Check(withoutLanguage.Providers.Count == ProviderSources.All.Length,
                 "Settings without a language must not be lost");
 
             File.WriteAllText(temporary, """{"Providers":[],"Language":"System"}""");
-            var oldSystem = ProviderSettings.Load(temporary);
+            var oldSystem = SettingsStore.Load(temporary);
             Check(oldSystem.Language == AppLanguage.Spanish,
                 "The old System value must use the detected Windows language");
-            Check(oldSystem.Providers.Count == Providers.All.Length,
+            Check(oldSystem.Providers.Count == ProviderSources.All.Length,
                 "An old System value must not lose the settings file");
 
             File.WriteAllText(temporary, """{"Providers":[],"Language":0}""");
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.Spanish,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.Spanish,
                 "Numeric values other than 1 and 2 must use the detected language");
 
             File.WriteAllText(temporary, """{"Providers":[],"Language":"unsupported"}""");
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.Spanish,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.Spanish,
                 "Unknown saved language values must fall back to the detected language");
 
             File.WriteAllText(temporary, """{"Providers":[],"Language":2}""");
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.English,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.English,
                 "Numeric language value 2 must select English");
 
             File.WriteAllText(temporary, """{"Providers":[],"Language":"English"}""");
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.English,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.English,
                 "English must be kept even when Windows is Spanish");
 
             CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("fr-FR");
             File.WriteAllText(temporary, """{"Providers":[]}""");
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.English,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.English,
                 "A missing language must default to English when Windows is not Spanish");
 
             File.Delete(temporary);
-            Check(ProviderSettings.Load(temporary).Language == AppLanguage.English,
+            Check(SettingsStore.Load(temporary).Language == AppLanguage.English,
                 "A missing settings file must use the detected language");
         }
         finally
@@ -153,7 +153,7 @@ internal static class LocalizationTests
     private static void TestAlerts()
     {
         var now = new DateTimeOffset(2024, 12, 26, 12, 0, 0, TimeSpan.Zero);
-        var provider = new ProviderState(Providers.All.Single(item => item.Id == "opencode"),
+        var provider = new ProviderState(ProviderSources.All.Single(item => item.Id == "opencode"),
             new ProviderPreference { Id = "opencode", Enabled = true, AlertsEnabled = true })
         {
             Reading = new([new(MetricWindow.Weekly, 90, now.AddDays(2))])
@@ -185,14 +185,14 @@ internal static class LocalizationTests
               {"ProviderId":"opencode","Label":"Mensual","Enabled":true,"Percent":90}
             ]}
             """);
-            var migrated = ProviderSettings.Load(temporary);
+            var migrated = SettingsStore.Load(temporary);
             Check(migrated.Language == AppLanguage.English
                 && migrated.EffectiveAlertRules.Take(3).SequenceEqual([
                     new AlertRule("opencode", MetricWindow.Session, true, 75),
                     new AlertRule("opencode", MetricWindow.Weekly, false, 85),
                     new AlertRule("opencode", MetricWindow.Monthly, true, 90)
                 ]), "Spanish legacy rule labels must migrate to stable window identifiers");
-            ProviderSettings.Save(migrated, temporary);
+            SettingsStore.Save(migrated, temporary);
             string json = File.ReadAllText(temporary);
             Check(!json.Contains("\"Sesión\"", StringComparison.Ordinal)
                 && !json.Contains("\"Semanal\"", StringComparison.Ordinal)

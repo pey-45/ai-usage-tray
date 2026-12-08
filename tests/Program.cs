@@ -92,7 +92,7 @@ if (args.FirstOrDefault() == "--fake-agy")
 
 if (args.FirstOrDefault() == "--live")
 {
-    var live = await CodexUsageSource.ReadAsync();
+    var live = await CodexSource.ReadAsync();
     if (live.Error is not null) throw new Exception(live.Error.Message);
     Console.WriteLine($"Live OK: 5h={live.Metrics.FirstOrDefault(m => m.Window == MetricWindow.Session)?.Percent}, " +
         $"week={live.Metrics.FirstOrDefault(m => m.Window == MetricWindow.Weekly)?.Percent}");
@@ -106,7 +106,7 @@ if (args.FirstOrDefault() == "--preview")
 }
 
 var now = DateTimeOffset.FromUnixTimeSeconds(1_800_000_000);
-ProviderReading Parse(string json) => CodexUsageSource.ParseLimits(JsonDocument.Parse(json).RootElement, now);
+ProviderReading Parse(string json) => CodexSource.ParseLimits(JsonDocument.Parse(json).RootElement, now);
 void Check(bool condition, string message) { if (!condition) throw new Exception(message); }
 
 var weeklyOnly = Parse("""
@@ -134,14 +134,14 @@ Check(noReset.Metrics[0].Percent == 12 && noReset.Metrics[0].ResetAt is null, "N
 Check(Parse("{\"rateLimits\":{\"primary\":null,\"secondary\":null}}").Error is not null, "Missing limits shown as zero");
 
 ProcessStartInfo Fake(string mode) => new(Environment.ProcessPath!, $"--fake {mode}");
-var result = await CodexUsageSource.ReadFromProcessAsync(Fake("ok"), TimeSpan.FromSeconds(5));
+var result = await CodexSource.ReadFromProcessAsync(Fake("ok"), TimeSpan.FromSeconds(5));
 Check(result.Metrics.Single(m => m.Window == MetricWindow.Session).Percent == 42,
     "Protocol handshake or interleaved notifications failed");
 foreach (var mode in new[] { "eof", "error", "hang" })
 {
     var timer = Stopwatch.StartNew();
     Exception? failure = null;
-    try { await CodexUsageSource.ReadFromProcessAsync(Fake(mode), TimeSpan.FromMilliseconds(500)); }
+    try { await CodexSource.ReadFromProcessAsync(Fake(mode), TimeSpan.FromMilliseconds(500)); }
     catch (Exception error) { failure = error; }
     Check(failure is not null, $"{mode} did not fail");
     if (mode == "eof") Check(failure is IOException, "EOF was not a connection error");

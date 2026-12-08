@@ -6,13 +6,13 @@ using System.Text.Json;
 
 namespace UsageTray;
 
-internal static class UsageSources
+internal static class ClaudeSource
 {
     private static readonly string Profile = Environment.GetEnvironmentVariable("USERPROFILE")
         ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static readonly HttpClient ClaudeClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
-    public static async Task<ProviderReading> ReadClaudeAsync()
+    public static async Task<ProviderReading> ReadAsync()
     {
         string path = Path.Combine(Profile, ".claude", ".credentials.json");
 
@@ -85,7 +85,7 @@ internal static class UsageSources
         return (token, oauth.GetProperty("expiresAt").GetInt64());
     }
 
-    internal static ProcessStartInfo CreateClaudeRefreshStartInfo()
+    internal static ProcessStartInfo CreateRefreshStartInfo()
     {
         var startInfo = new ProcessStartInfo("claude.exe")
         {
@@ -102,7 +102,7 @@ internal static class UsageSources
 
     private static async Task RefreshClaudeCredentialsAsync()
     {
-        var startInfo = CreateClaudeRefreshStartInfo();
+        var startInfo = CreateRefreshStartInfo();
 
         SilentProcessJob job;
         try
@@ -174,7 +174,7 @@ internal static class UsageSources
             return null;
 
         var reset = window.GetProperty("resets_at");
-        return Providers.Percentage(windowKey, window.GetProperty("utilization").GetDouble(),
+        return UsageMetric.Percentage(windowKey, window.GetProperty("utilization").GetDouble(),
             reset.ValueKind == JsonValueKind.Null ? null : reset.GetDateTimeOffset());
     }
 

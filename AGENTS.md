@@ -7,30 +7,42 @@ Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de 
   nunca registrar tokens ni claves). Única dependencia NuGet: `Microsoft.Toolkit.Uwp.Notifications`.
 - Tareas abiertas y hechas: `docs/Pendientes.md`.
 - Compilar: `dotnet build UsageTray.csproj -c Release`.
-- Pruebas: `dotnet run --project tests/CodexUsageSource.Tests.csproj` (enlaza los `.cs` de la raíz).
+- Pruebas: `dotnet run -c Release --project tests/CodexUsageSource.Tests.csproj` (enlaza los `.cs` de
+  `src/` salvo `App`, `UI/Widget` y `UsageNotifier`).
 - No tocar `assets/`, `installer/` ni `build-installer.ps1` sin que se pida.
 
 ## Mapa del código
 
 - `UsageTray.csproj`: WinExe, recursos incrustados (`assets/*.ico|png`); excluye `tests/` y `artifacts/`.
-- `Program.cs`: `Program.Main` (mutex, `--demo-alert`, `--unregister-notifications`), `TrayApp`
-  (bandeja, menú, temporizadores, refresco, avisos), `TrayContextMenu` y `UsageWidget` (ventana Win32
-  transparente sobre la barra, dibujada con GDI+, con resaltado/fundido y ocultación a pantalla completa).
-- `ProviderPanel.cs`: panel emergente estilo flyout de Windows 11, creado una sola vez y dibujado en un
+- `src/App/Program.cs`: `Program.Main` (mutex, `--demo-alert`, `--unregister-notifications`).
+- `src/App/TrayApp.cs`: `TrayApp` (bandeja, menú, temporizadores, refresco, avisos) y `TrayContextMenu`.
+- `src/UI/Widget/UsageWidget.cs`: ventana Win32 transparente sobre la barra (parte parcial de `TrayApp`), dibujada
+  con GDI+, con resaltado/fundido y ocultación a pantalla completa.
+- `src/UI/Panel/ProviderPanel.cs`: panel emergente estilo flyout de Windows 11, creado una sola vez y dibujado en un
   único control (tarjetas, porcentajes, reinicios, errores, barras, pie, desplazamiento y animación).
-- `ConfigurationForm.cs`: proveedores (activar, ordenar, comprobar conexión, avisos por límite), tema,
+- `src/UI/Settings/ConfigurationForm.cs`: proveedores (activar, ordenar, comprobar conexión, avisos por límite), tema,
   distribución del widget e inicio con Windows.
-- `Providers.cs`: `ProviderDefinition`, `UsageMetric`, `ProviderReading`, `ProviderState`,
-  `ProviderQueries` (evita consultas simultáneas, respeta `RetryAt`), preferencias y su persistencia
-  (`ProviderSettings`), enrutado `Providers.ReadAsync` y lectura de OpenCode Go (local en Windows o WSL).
-- `UsageSources.cs`: Claude (credenciales de `~/.claude`, renovación con `claude`, API de uso OAuth).
-- `CodexUsageSource.cs`: localiza Codex y lee los límites por JSON-RPC con `codex app-server`.
-- `AntigravityUsageSource.cs`: ejecuta `agy`, lee su JSON y produce métricas «Gemini · …».
+- `src/Model/UsageModels.cs`: `ProviderDefinition`, `UsageMetric` (con `Percentage`), `ProviderReading`,
+  `MetricWindow`, `SourceKey`, `ErrorCode` y `ProviderError`.
+- `src/Model/ProviderState.cs`: `ProviderState` y `ProviderQueries` (evita consultas simultáneas, respeta `RetryAt`).
+- `src/Settings/Preferences.cs`: `ProviderPreference`, `WidgetLayout` y `TrayPreferences`.
+- `src/Settings/ReadingCache.cs`: `SavedReading` y `ReadingCache` (último dato válido para el arranque).
+- `src/Settings/SettingsStore.cs`: persistencia y migración de preferencias.
+- `src/Sources/ProviderSources.cs`: `ProviderSources.All` y enrutado `ReadAsync` (incluido el modo demo).
+- `src/Sources/ClaudeSource.cs`: Claude (credenciales de `~/.claude`, renovación con `claude`, API de uso OAuth).
+- `src/Sources/CodexSource.cs`: localiza Codex y lee los límites por JSON-RPC con `codex app-server`.
+- `src/Sources/AntigravitySource.cs`: ejecuta `agy`, lee su JSON y produce métricas «Gemini · …».
   El Id persistido sigue siendo `gemini`; los logos son `antigravity-*` (`IconPrefix`).
-- `UsageAlerts.cs`: catálogo de límites por proveedor, reglas efectivas y `UsageAlertTracker`
+- `src/Sources/OpenCodeSource.cs`: lectura de OpenCode Go (local en Windows o WSL).
+- `src/Sources/SilentProcessJob.cs`: oculta los procesos hijos y los agrupa en un Job Object para que mueran con la app.
+- `src/Alerts/AlertRuleCatalog.cs`: `AlertRule` y catálogo de límites por proveedor.
+- `src/Alerts/UsageAlertTracker.cs`: `UsageAlertDetail`, `UsageAlertNotice` y `UsageAlertTracker`
   (avisa una vez por límite hasta su reinicio).
-- `UsageNotifier.cs`: notificación nativa de Windows, su activación (abre el panel) y desregistro.
-- `SilentProcessJob.cs`: oculta los procesos hijos y los agrupa en un Job Object para que mueran con la app.
+- `src/Alerts/UsageAlertText.cs`: composición del texto de las notificaciones.
+- `src/Alerts/UsageNotifier.cs`: notificación nativa de Windows, su activación (abre el panel) y desregistro.
+- `src/Localization/Localization.cs`: `AppLanguage`, `AppLanguageJsonConverter` y `Localization`.
+- `src/Localization/Texts.cs`: `Texts` (textos de la interfaz en español e inglés).
+- `src/Native/NativeMethods.cs`: P/Invoke y constantes compartidos por el panel y el widget.
 - `tests/`: `Program.cs` (lanzador y pruebas de Codex), `ProviderTests.cs` (modelos, configuración,
   parsers, avisos, panel), `WidgetTests.cs` (visibilidad, filtros de ventanas, orden Z, etiquetas).
 

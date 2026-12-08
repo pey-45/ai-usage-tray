@@ -6,7 +6,7 @@ using System.Text.Json;
 
 namespace UsageTray;
 
-internal static class AntigravityUsageSource
+internal static class AntigravitySource
 {
     // `agy -p "/usage" --output-format json` answers from the CLI itself: no agent turn, no quota spent,
     // no conversation left behind. It forces a fresh quota reload, so it reflects desktop-app usage too.

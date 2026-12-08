@@ -6,7 +6,7 @@ using Microsoft.Win32;
 
 namespace UsageTray;
 
-internal static class CodexUsageSource
+internal static class CodexSource
 {
     private static readonly string[] ServerArguments = ["-c", "check_for_update_on_startup=false", "app-server"];
 
@@ -149,7 +149,7 @@ internal static class CodexUsageSource
         {
             DateTimeOffset? resetAt = window.TryGetProperty("resetsAt", out var reset)
                 && reset.ValueKind != JsonValueKind.Null ? DateTimeOffset.FromUnixTimeSeconds(reset.GetInt64()) : null;
-            return Providers.Percentage(windowKey,
+            return UsageMetric.Percentage(windowKey,
                 resetAt <= now ? 0 : window.GetProperty("usedPercent").GetDouble(), resetAt);
         }
     }

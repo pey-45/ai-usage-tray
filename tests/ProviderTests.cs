@@ -15,33 +15,33 @@ internal static class ProviderTests
         {"location":{},"data":{"go":{"rolling":{"percent":30,"resetsAt":1764349200000},
         "weekly":{"percent":100,"resetsAt":1764547200000},"monthly":{"percent":50,"resetsAt":null}}},"budgets":[]}
         """);
-        var reading = Providers.ParseOpenCode(go.RootElement);
+        var reading = OpenCodeSource.Parse(go.RootElement);
         Check(reading.Metrics.Count == 3 && reading.Metrics[0].Label == "Sesión" && reading.Metrics[0].Percent == 30
             && reading.Metrics[1].Label == "Semanal" && reading.Metrics[2].Label == "Mensual" && reading.Metrics[2].ResetAt is null,
             "Go windows, labels or null resets");
-        var fromCodex = CodexUsageSource.ParseLimits(JsonDocument.Parse("""
+        var fromCodex = CodexSource.ParseLimits(JsonDocument.Parse("""
         {"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":40,"resetsAt":null},
         "secondary":{"windowDurationMins":10080,"usedPercent":70,"resetsAt":null}}}
         """).RootElement, DateTimeOffset.UtcNow);
         Check(fromCodex.Metrics[0].Label == "Sesión" && fromCodex.Metrics[1].Label == "Semanal",
             "Claude/Codex metric labels must use Sesión and Semanal");
         using var absent = JsonDocument.Parse("""{"data":{"go":{}}}""");
-        Check(Providers.ParseOpenCode(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
+        Check(OpenCodeSource.Parse(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
 
-        Check(Providers.All.All(p => p.Id is not ("openrouter" or "ollama")), "OpenRouter and Ollama Cloud must be removed");
-        var preferences = ProviderSettings.Normalize([
+        Check(ProviderSources.All.All(p => p.Id is not ("openrouter" or "ollama")), "OpenRouter and Ollama Cloud must be removed");
+        var preferences = SettingsStore.Normalize([
             new() { Id = "opencode", Enabled = true }, new() { Id = "openrouter", Enabled = true },
             new() { Id = "ollama", Enabled = true }, new() { Id = "unknown", Enabled = true },
             new() { Id = "opencode", Enabled = false }
         ]);
-        Check(preferences.Count == Providers.All.Length && preferences[0].Id == "opencode", "Order, unknown IDs or duplicates");
+        Check(preferences.Count == ProviderSources.All.Length && preferences[0].Id == "opencode", "Order, unknown IDs or duplicates");
         var started = DateTimeOffset.UtcNow;
-        var hidden = new ProviderState(Providers.All[1], new() { Id = "codex", Enabled = false });
+        var hidden = new ProviderState(ProviderSources.All[1], new() { Id = "codex", Enabled = false });
         Check(hidden.ShouldRead(started, false), "Hidden providers must keep polling in the background");
         hidden.ScheduleNext(new([]), started, started);
         Check(!hidden.ShouldRead(started.AddMinutes(4), false) && hidden.ShouldRead(started.AddMinutes(5), false),
             "Hidden providers poll every 5 minutes");
-        var failing = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+        var failing = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true });
         var failure = new ProviderReading([], new(ErrorCode.NoConnection));
         failing.ScheduleNext(failure, started, started);
         Check(failing.DueAt == started.AddSeconds(30), "First retry after an error must be quick");
@@ -52,43 +52,43 @@ internal static class ProviderTests
         failing.ScheduleNext(new([]), started, started);
         failing.ScheduleNext(failure, started, started);
         Check(failing.DueAt == started.AddSeconds(30), "A success must reset the retry delay");
-        var limited = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+        var limited = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true });
         limited.ScheduleNext(new([], new(ErrorCode.Limited), started.AddMinutes(20)), started, started);
         Check(limited.DueAt == started.AddMinutes(20), "Retry-After must win over the quick retry");
 
         string cachePath = Path.Combine(Path.GetTempPath(), "UsageTray-cache-" + Guid.NewGuid() + ".json");
         try
         {
-            var source = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true })
+            var source = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true })
             {
                 Reading = new([new("five_hour", 42, started.AddHours(1)), new("seven_day", 10, started.AddMinutes(-1))]),
                 UpdatedAt = started
             };
-            var demo = new ProviderState(Providers.All[1], new() { Id = "codex" })
+            var demo = new ProviderState(ProviderSources.All[1], new() { Id = "codex" })
             {
                 Reading = new([new("five_hour", 5, started.AddHours(1))], IsDemo: true), UpdatedAt = started
             };
             ReadingCache.Save([source, demo], cachePath);
-            var restored = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
-            var restoredDemo = new ProviderState(Providers.All[1], new() { Id = "codex" });
+            var restored = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true });
+            var restoredDemo = new ProviderState(ProviderSources.All[1], new() { Id = "codex" });
             ReadingCache.Restore([restored, restoredDemo], started, cachePath);
             Check(restored.UpdatedAt == started && restored.Reading.Error is null
                 && restored.Reading.Metrics.Count == 1 && restored.Reading.Metrics[0].Percent == 42,
                 "The last reading must be restored without limits that already reset");
             Check(restoredDemo.UpdatedAt is null && restoredDemo.Reading.Metrics.Count == 0, "Demo readings must not be saved");
             File.WriteAllText(cachePath, "{not json");
-            var broken = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+            var broken = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true });
             ReadingCache.Restore([broken], started, cachePath);
             Check(broken.UpdatedAt is null, "A damaged cache must be ignored");
         }
         finally { File.Delete(cachePath); }
 
-        var scheduled = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+        var scheduled = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true });
         scheduled.ScheduleNext(new([]), started, started.AddSeconds(3));
         Check(!scheduled.ShouldRead(started.AddMinutes(4), false) && scheduled.ShouldRead(started.AddMinutes(5), false),
             "Claude interval must be counted from the start of the successful request");
         Check(scheduled.ShouldRead(started.AddSeconds(4), true), "Manual refresh may skip the normal interval");
-        var minuteProvider = new ProviderState(Providers.All[1], new() { Enabled = true });
+        var minuteProvider = new ProviderState(ProviderSources.All[1], new() { Enabled = true });
         minuteProvider.ScheduleNext(new([]), started, started.AddSeconds(3));
         Check(minuteProvider.ShouldRead(started.AddMinutes(1), false), "A slow response must not skip the next minute");
         foreach (var p in preferences) p.Enabled = false;
@@ -97,17 +97,17 @@ internal static class ProviderTests
         {
             var oldProviders = preferences.Select(p => new { p.Id, p.Enabled }).ToArray();
             File.WriteAllText(temporary, JsonSerializer.Serialize(oldProviders));
-            var legacySettings = ProviderSettings.Load(temporary);
+            var legacySettings = SettingsStore.Load(temporary);
             Check(legacySettings.DarkMode is null && legacySettings.Layout == WidgetLayout.SingleRow
                 && legacySettings.Providers[0].Id == "opencode", "Legacy settings migration");
             Check(legacySettings.Providers.All(p => p.AlertsEnabled), "Missing alert preferences must default to enabled");
             File.WriteAllText(temporary, """
             {"Providers":[{"Id":"opencode","Enabled":true,"AlertsEnabled":true,"ProtectedKey":"c2VjcmV0"}]}
             """);
-            var legacyKey = ProviderSettings.Load(temporary);
+            var legacyKey = SettingsStore.Load(temporary);
             Check(legacyKey.Providers.Single(p => p.Id == "opencode").Enabled,
                 "Settings saved with a retired credential field must still load");
-            ProviderSettings.Save(legacyKey, temporary);
+            SettingsStore.Save(legacyKey, temporary);
             Check(!File.ReadAllText(temporary).Contains("ProtectedKey"),
                 "Saved settings must not keep the retired credential field");
             var legacyRules = legacySettings.EffectiveAlertRules;
@@ -117,15 +117,15 @@ internal static class ProviderTests
                 Providers = oldProviders.Take(1), DarkMode = true, AlertsEnabled = false, AlertPercent = 70,
                 AlertSeconds = 0, AlertPauseOnHover = false, UnknownSetting = true
             }));
-            Check(ProviderSettings.Load(temporary).Layout == WidgetLayout.SingleRow, "Existing settings must default to one row");
-            var migrated = ProviderSettings.Load(temporary);
-            Check(migrated.Providers.Count == Providers.All.Length && migrated.Providers.All(p => !p.AlertsEnabled),
+            Check(SettingsStore.Load(temporary).Layout == WidgetLayout.SingleRow, "Existing settings must default to one row");
+            var migrated = SettingsStore.Load(temporary);
+            Check(migrated.Providers.Count == ProviderSources.All.Length && migrated.Providers.All(p => !p.AlertsEnabled),
                 "A disabled global alert setting must migrate to every provider, including newly added providers");
             Check(migrated.EffectiveAlertRules.All(rule => rule.Percent == 70)
                 && migrated.EffectiveAlertRules.Contains(new AlertRule("opencode", MetricWindow.Monthly, true, 70)),
                 "The old global percentage must seed the migrated default rules");
-            ProviderSettings.Save(migrated, temporary);
-            Check(ProviderSettings.Load(temporary).EffectiveAlertRules.SequenceEqual(migrated.EffectiveAlertRules),
+            SettingsStore.Save(migrated, temporary);
+            Check(SettingsStore.Load(temporary).EffectiveAlertRules.SequenceEqual(migrated.EffectiveAlertRules),
                 "Migrated thresholds must survive a save and reload");
             var explicitRules = new List<AlertRule> {
                 new("opencode", MetricWindow.Session, true, 75),
@@ -139,19 +139,19 @@ internal static class ProviderTests
                     new("gemini", "Claude y GPT · Semanal", true, 70)
                 ])
             }));
-            var migratedGemini = ProviderSettings.Load(temporary);
+            var migratedGemini = SettingsStore.Load(temporary);
             Check(migratedGemini.EffectiveAlertRules.Take(5).SequenceEqual(explicitRules.Concat([
                 new("gemini", MetricWindow.Session, true, 80), new("gemini", MetricWindow.Weekly, false, 77)
             ])), "Legacy Gemini labels must migrate without changing explicit thresholds or enabled states");
-            ProviderSettings.Save(migratedGemini, temporary);
+            SettingsStore.Save(migratedGemini, temporary);
             Check(!File.ReadAllText(temporary).Contains("Gemini"), "Saved Gemini window labels must be short");
             preferences[0].AlertsEnabled = false;
-            ProviderSettings.Save(new TrayPreferences(preferences, true, WidgetLayout.TwoRows, explicitRules), temporary);
+            SettingsStore.Save(new TrayPreferences(preferences, true, WidgetLayout.TwoRows, explicitRules), temporary);
             var disk = File.ReadAllText(temporary);
             using var json = JsonDocument.Parse(disk);
             Check(!json.RootElement.TryGetProperty("AlertsEnabled", out _) && !json.RootElement.TryGetProperty("AlertPercent", out _),
                 "Global alert settings must be removed from the saved JSON");
-            var savedSettings = ProviderSettings.Load(temporary);
+            var savedSettings = SettingsStore.Load(temporary);
             Check(savedSettings.DarkMode == true, "Theme preference is not persisted");
             Check(savedSettings.Layout == WidgetLayout.TwoRows, "Widget layout preference is not persisted");
             Check(!savedSettings.Providers[0].AlertsEnabled && savedSettings.Providers.Skip(1).All(p => p.AlertsEnabled),
@@ -165,15 +165,15 @@ internal static class ProviderTests
             Check(loaded.All(p => !p.Enabled), "Persistence of zero visible providers");
             File.WriteAllText(temporary, "not json");
             bool failed = false;
-            try { ProviderSettings.Load(temporary); } catch (JsonException) { failed = true; }
+            try { SettingsStore.Load(temporary); } catch (JsonException) { failed = true; }
             Check(failed && File.ReadAllText(temporary) == "not json", "Corrupt settings must not be silently overwritten");
         }
         finally { File.Delete(temporary); }
 
-        var definition = Providers.All.Single(p => p.Id == "opencode");
-        Check(Providers.ParseOpenCode(go.RootElement).Metrics[0].Text == "30%", "Local OpenCode payload parsing");
+        var definition = ProviderSources.All.Single(p => p.Id == "opencode");
+        Check(OpenCodeSource.Parse(go.RootElement).Metrics[0].Text == "30%", "Local OpenCode payload parsing");
 
-        foreach (var provider in Providers.All)
+        foreach (var provider in ProviderSources.All)
         {
             string[] windows = provider.Id == "opencode"
                 ? [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly]
@@ -224,7 +224,7 @@ internal static class ProviderTests
             "Metrics without a reset date must still alert once per period");
         alertState.Preference.AlertsEnabled = false;
         alertState.Reading = new([new(MetricWindow.Monthly, 95, alertNow.AddDays(3))]);
-        var codex = Providers.All.Single(provider => provider.Id == "codex");
+        var codex = ProviderSources.All.Single(provider => provider.Id == "codex");
         var otherAlertState = new ProviderState(codex, new() { Id = codex.Id, Enabled = true })
         {
             Reading = new([new(MetricWindow.Weekly, 95, weeklyReset)])
@@ -236,7 +236,7 @@ internal static class ProviderTests
         Check(alerts.Check([alertState], rules, alertNow).Count == 1, "Disabling alerts must not consume the reset window");
 
         var geminiAlerts = new UsageAlertTracker();
-        var gemini = Providers.All.Single(provider => provider.Id == "gemini");
+        var gemini = ProviderSources.All.Single(provider => provider.Id == "gemini");
         var geminiState = new ProviderState(gemini, new() { Id = gemini.Id })
         {
             Reading = new([
@@ -269,31 +269,31 @@ internal static class ProviderTests
             "Later limited messages must show the date and the local time");
 
         // OpenCode en WSL: bash sale con 127 cuando no encuentra el CLI en $HOME/.opencode/bin.
-        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, exitCode: 127).Message
+        Check(OpenCodeSource.ExitError(SourceKey.OpenCodeWsl, exitCode: 127).Message
                 == "OpenCode no está instalado en WSL",
             "Exit 127 from WSL must mean OpenCode is not installed in WSL");
-        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWsl, exitCode: 1).Message
+        Check(OpenCodeSource.ExitError(SourceKey.OpenCodeWsl, exitCode: 1).Message
                 == "OpenCode en WSL no devolvió los límites",
             "Other WSL exit codes must stay as missing limits");
-        Check(Providers.OpenCodeExitError(SourceKey.OpenCodeWindows, exitCode: 127).Message
+        Check(OpenCodeSource.ExitError(SourceKey.OpenCodeWindows, exitCode: 127).Message
                 == "OpenCode en Windows no devolvió los límites",
             "Exit 127 must only mean not installed for WSL");
         Exception? exitFailure = null;
-        try { await Providers.RunOpenCodeAsync("cmd.exe", ["/c", "exit", "127"]); }
+        try { await OpenCodeSource.RunAsync("cmd.exe", ["/c", "exit", "127"]); }
         catch (Exception error) { exitFailure = error; }
-        Check(exitFailure is Providers.OpenCodeExitException { ExitCode: 127 },
+        Check(exitFailure is OpenCodeSource.OpenCodeExitException { ExitCode: 127 },
             "A non-zero OpenCode exit must fail and preserve its exit code");
 
         // Gemini (Antigravity) default position, `agy -p "/usage"` parsing and widget/panel split
-        Check(Providers.All[0].Id == "claude" && Providers.All[1].Id == "codex" && Providers.All[2].Id == "gemini",
+        Check(ProviderSources.All[0].Id == "claude" && ProviderSources.All[1].Id == "codex" && ProviderSources.All[2].Id == "gemini",
             "Gemini must appear right after Claude and Codex by default");
-        Check(AntigravityUsageSource.UsageArguments.SequenceEqual(["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"]),
+        Check(AntigravitySource.UsageArguments.SequenceEqual(["-p", "/usage", "--output-format", "json", "--print-timeout", "30s"]),
             "Gemini must query agy's non-interactive /usage command");
-        var claudeStart = UsageSources.CreateClaudeRefreshStartInfo();
+        var claudeStart = ClaudeSource.CreateRefreshStartInfo();
         Check(claudeStart.Environment["DISABLE_AUTOUPDATER"] == "1"
             && claudeStart.ArgumentList.SequenceEqual(["mcp", "list"]),
             "Claude refresh must use a command that renews the token and disable the auto-updater");
-        var codexStart = CodexUsageSource.CreateStartInfo("codex.exe");
+        var codexStart = CodexSource.CreateStartInfo("codex.exe");
         Check(codexStart.ArgumentList.SequenceEqual(["-c", "check_for_update_on_startup=false", "app-server"]),
             "Codex must disable startup update checks");
         {
@@ -316,7 +316,7 @@ internal static class ProviderTests
             {"id":"3p-5h","window":"5h","remaining_fraction":0.95,"reset_time":"2026-11-29T15:30:00Z"},
             {"id":"3p-other","window":"5h","remaining_fraction":0.0,"disabled":true}]}]}}}
         """;
-        var parsed = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 11, 29, 11, 0, 0, TimeSpan.Zero));
+        var parsed = AntigravitySource.ParseUsage(agyUsage, new DateTimeOffset(2026, 11, 29, 11, 0, 0, TimeSpan.Zero));
         Check(parsed.Error is null && parsed.Metrics.Count == 4, "Gemini must parse 4 metrics (Gemini + Claude/GPT)");
         Check(parsed.Metrics[0] is { Window: MetricWindow.Session, Label: "Gemini · Sesión", Text: "8%", ShowInWidget: true },
             "Gemini session metric mismatch");
@@ -327,9 +327,9 @@ internal static class ProviderTests
         Check(parsed.Metrics[3] is { Window: MetricWindow.PartnerWeekly, Label: "Claude y GPT · Semanal", Text: "8%", ShowInWidget: false },
             "Claude/GPT weekly must be popup-only");
         Check(parsed.Metrics[0].ResetAt == new DateTimeOffset(2026, 11, 29, 15, 0, 0, TimeSpan.Zero), "Gemini reset time must be kept");
-        var afterReset = AntigravityUsageSource.ParseUsage(agyUsage, new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
+        var afterReset = AntigravitySource.ParseUsage(agyUsage, new DateTimeOffset(2026, 12, 10, 0, 0, 0, TimeSpan.Zero));
         Check(afterReset.Metrics.All(m => m.Percent == 0), "Expired reset windows must clamp used percent to 0");
-        Check(AntigravityUsageSource.ParseUsage("""{"status":"SUCCESS","response":"hi","num_turns":1}""", DateTimeOffset.UtcNow).Error is not null,
+        Check(AntigravitySource.ParseUsage("""{"status":"SUCCESS","response":"hi","num_turns":1}""", DateTimeOffset.UtcNow).Error is not null,
             "A model reply instead of the /usage payload must be reported as an error");
 
         var agyDir = Path.Combine(Path.GetTempPath(), $"usage-tray-agy-{Guid.NewGuid():N}");
@@ -338,10 +338,10 @@ internal static class ProviderTests
         {
             var agyOutput = Path.Combine(agyDir, "usage.json");
             File.WriteAllText(agyOutput, agyUsage.ReplaceLineEndings(""));
-            var fromProcess = await AntigravityUsageSource.ReadFromProcessAsync(
+            var fromProcess = await AntigravitySource.ReadFromProcessAsync(
                 new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "type", agyOutput } });
             Check(fromProcess.Error is null && fromProcess.Metrics.Count == 4, "Gemini must read the /usage payload from agy's stdout");
-            var apiKeyMode = await AntigravityUsageSource.ReadFromProcessAsync(
+            var apiKeyMode = await AntigravitySource.ReadFromProcessAsync(
                 new System.Diagnostics.ProcessStartInfo("cmd.exe") { ArgumentList = { "/c", "exit", "2" } });
             Check(apiKeyMode.Error?.Message == "agy usa una API key, que no informa de cuotas",
                 "agy exit code 2 (API key mode) must explain the missing account quota without prescribing Google");
@@ -356,7 +356,7 @@ internal static class ProviderTests
 
             var interactiveLog = Path.Combine(agyDir, "interactive.log");
             var oauthTimer = System.Diagnostics.Stopwatch.StartNew();
-            var oauthWait = await AntigravityUsageSource.ReadFromProcessAsync(
+            var oauthWait = await AntigravitySource.ReadFromProcessAsync(
                 FakeAgy("interactive-log", interactiveLog), TimeSpan.FromSeconds(10), interactiveLog);
             Check(oauthWait.Error is { } oauthError
                 && oauthError.Message == "Sesión de Antigravity no iniciada"
@@ -368,7 +368,7 @@ internal static class ProviderTests
             Exception? ignoredFailure = null;
             try
             {
-                await AntigravityUsageSource.ReadFromProcessAsync(
+                await AntigravitySource.ReadFromProcessAsync(
                     FakeAgy("ignored-oauth-log", ignoredLog), TimeSpan.FromMilliseconds(700), ignoredLog);
             }
             catch (Exception error) { ignoredFailure = error; }
@@ -380,7 +380,7 @@ internal static class ProviderTests
             Exception? previousFailure = null;
             try
             {
-                await AntigravityUsageSource.ReadFromProcessAsync(
+                await AntigravitySource.ReadFromProcessAsync(
                     FakeAgy("hang"), TimeSpan.FromMilliseconds(700), previousLog);
             }
             catch (Exception error) { previousFailure = error; }
@@ -390,7 +390,7 @@ internal static class ProviderTests
             Exception? unreadableFailure = null;
             try
             {
-                await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("hang"), TimeSpan.FromMilliseconds(700), agyDir);
+                await AntigravitySource.ReadFromProcessAsync(FakeAgy("hang"), TimeSpan.FromMilliseconds(700), agyDir);
             }
             catch (Exception error) { unreadableFailure = error; }
             Check(unreadableFailure is OperationCanceledException,
@@ -400,17 +400,17 @@ internal static class ProviderTests
             Exception? timeoutFailure = null;
             try
             {
-                await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("hang"), TimeSpan.FromMilliseconds(500));
+                await AntigravitySource.ReadFromProcessAsync(FakeAgy("hang"), TimeSpan.FromMilliseconds(500));
             }
             catch (Exception error) { timeoutFailure = error; }
             Check(timeoutFailure is OperationCanceledException && timeoutTimer.Elapsed < TimeSpan.FromSeconds(5),
                 "A silent agy wait must hit the total deadline");
 
-            var network = await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("network"), TimeSpan.FromSeconds(10));
+            var network = await AntigravitySource.ReadFromProcessAsync(FakeAgy("network"), TimeSpan.FromSeconds(10));
             Check(network.Error?.Message == "Sin conexión con Antigravity",
                 "A network failure must stay distinguishable from a missing session");
 
-            var processError = await AntigravityUsageSource.ReadFromProcessAsync(FakeAgy("error"), TimeSpan.FromSeconds(10));
+            var processError = await AntigravitySource.ReadFromProcessAsync(FakeAgy("error"), TimeSpan.FromSeconds(10));
             Check(processError.Error?.Message == "agy terminó con un error",
                 "A process failure must stay distinguishable from a missing session");
         }
@@ -437,7 +437,7 @@ internal static class ProviderTests
                 Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
                 Application.EnableVisualStyles();
                 Directory.CreateDirectory(directory);
-                var states = Providers.All.Select(d => new ProviderState(d, new() { Id = d.Id, Enabled = true }) {
+                var states = ProviderSources.All.Select(d => new ProviderState(d, new() { Id = d.Id, Enabled = true }) {
                     UpdatedAt = DateTimeOffset.Now,
                     Reading = new([new(MetricWindow.Session, 30, DateTimeOffset.Now.AddHours(2)),
                         new(MetricWindow.Weekly, 75, DateTimeOffset.Now.AddDays(1).AddHours(1))])
@@ -446,7 +446,7 @@ internal static class ProviderTests
                     Error = new ProviderError(ErrorCode.Limited, "Claude", RetryAt: DateTimeOffset.Now.AddMinutes(10)),
                     RetryAt = DateTimeOffset.Now.AddMinutes(10)
                 };
-                states.Single(s => s.Definition.Id == "gemini").Reading = AntigravityUsageSource.DemoReading(DateTimeOffset.Now);
+                states.Single(s => s.Definition.Id == "gemini").Reading = AntigravitySource.DemoReading(DateTimeOffset.Now);
                 var openCode = states.Single(s => s.Definition.Id == "opencode");
                 openCode.Reading = new([new(MetricWindow.Session, 30, DateTimeOffset.Now.AddHours(2)),
                     new(MetricWindow.Weekly, 75, DateTimeOffset.Now.AddDays(3)),
@@ -664,7 +664,7 @@ internal static class ProviderTests
                     "Provider status must be Conectado or No conectado");
                 var listedIds = list.Items.Cast<ListViewItem>().Select(i => ((ProviderPreference)i.Tag!).Id).ToArray();
                 Check(!listedIds.Contains("openrouter") && !listedIds.Contains("ollama")
-                    && listedIds.Length == Providers.All.Length,
+                    && listedIds.Length == ProviderSources.All.Length,
                     "Configuration must only list active providers");
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
                 var geminiItem = list.Items.Cast<ListViewItem>().Single(item => item.Text == "Antigravity");
@@ -841,14 +841,14 @@ internal static class ProviderTests
         {
             foreach (var id in new[] { "opencode" })
             {
-                var definition = Providers.All.Single(p => p.Id == id);
+                var definition = ProviderSources.All.Single(p => p.Id == id);
                 Environment.SetEnvironmentVariable(variable, null);
-                var normal = await Providers.ReadAsync(definition);
+                var normal = await ProviderSources.ReadAsync(definition);
                 Check(!normal.IsDemo, $"{id}: demo must be off by default");
 
                 Environment.SetEnvironmentVariable(variable, "1");
                 var now = DateTimeOffset.UtcNow;
-                var demo = await Providers.ReadAsync(definition);
+                var demo = await ProviderSources.ReadAsync(definition);
                 Check(demo.IsDemo && demo.Error is null && demo.Metrics.Count > 1, $"{id}: missing demo metrics");
                 Check(demo.Metrics[0].Percent is >= 0 and <= 100 && demo.Metrics[0].ResetAt > now,
                     $"{id}: widget must show a demo percentage with a future reset");
