@@ -293,9 +293,6 @@ internal sealed class ProviderPanel : Form
         base.OnVisibleChanged(e);
     }
 
-    internal static string FormatReset(DateTimeOffset resetAt, DateTimeOffset? now = null) =>
-        Texts.FormatReset(resetAt, now);
-
     // Tras cambiar el idioma hay que recomponer el texto ya preparado, aunque los datos no cambien.
     public void Relocalize()
     {
@@ -367,7 +364,7 @@ internal sealed class ProviderPanel : Form
                 int maxValueWidth = Math.Max(1, lineWidth * 3 / 5);
                 int valueWidth = Math.Clamp(TextRenderer.MeasureText(metric.Text, _emphasis, Size.Empty,
                     TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding).Width, 1, maxValueWidth);
-                var valueStyle = metric.Percent switch { >= 90 => TextStyle.Red, >= 75 => TextStyle.Amber, _ => TextStyle.Value };
+                var valueStyle = ValueStyle(metric.Percent);
                 int labelWidth = Math.Max(1, lineWidth - valueWidth - Px(8));
                 int labelHeight = Measure(metric.Label, _label, labelWidth);
                 int valueHeight = Measure(metric.Text, _emphasis, valueWidth);
@@ -387,7 +384,7 @@ internal sealed class ProviderPanel : Form
                 if (metric.ResetAt is { } reset)
                 {
                     y += Px(3);
-                    AddText(FormatReset(reset, now), TextStyle.Secondary, 0);
+                    AddText(Texts.FormatReset(reset, now), TextStyle.Secondary, 0);
                 }
                 y += gap;
             }
@@ -411,6 +408,8 @@ internal sealed class ProviderPanel : Form
 
     private enum TextStyle { Label, Heading, Value, Secondary, Error, Amber, Red }
     private enum FooterAction { None, Refresh, Configure }
+    // Umbrales de aviso del porcentaje (inclusivos).
+    private const int WarningPercent = 75, CriticalPercent = 90;
     private readonly record struct ProviderContent(string Name, ProviderError? Error, IReadOnlyList<UsageMetric> Metrics);
     private readonly record struct LayoutItem(string? Text, Rectangle Bounds, TextStyle Style = TextStyle.Label, double? Percent = null);
 
@@ -428,6 +427,20 @@ internal sealed class ProviderPanel : Form
         TextStyle.Amber => _amber,
         TextStyle.Red => _red,
         _ => _foreground
+    };
+
+    private static TextStyle ValueStyle(double? percent) => percent switch
+    {
+        >= CriticalPercent => TextStyle.Red,
+        >= WarningPercent => TextStyle.Amber,
+        _ => TextStyle.Value
+    };
+
+    private static Color BarColor(double percent) => percent switch
+    {
+        >= CriticalPercent => Color.FromArgb(240, 90, 90),
+        >= WarningPercent => Color.FromArgb(239, 176, 39),
+        _ => Color.FromArgb(93, 202, 90)
     };
 
     private SolidBrush BrushFor(Color color)
@@ -480,8 +493,7 @@ internal sealed class ProviderPanel : Form
                 FillPill(g, _track, bounds);
                 int fill = (int)Math.Round(bounds.Width * Math.Clamp(percent, 0, 100) / 100);
                 if (fill > 0)
-                    FillPill(g, percent >= 90 ? Color.FromArgb(240, 90, 90) : percent >= 75
-                        ? Color.FromArgb(239, 176, 39) : Color.FromArgb(93, 202, 90), bounds with { Width = fill });
+                    FillPill(g, BarColor(percent), bounds with { Width = fill });
             }
             else
                 g.FillRectangle(BrushFor(_divider), bounds);
@@ -491,14 +503,15 @@ internal sealed class ProviderPanel : Form
         g.Restore(clip);
 
         g.FillRectangle(BrushFor(_divider), Footer.X, Footer.Y, Footer.Width, 1);
-        DrawAction(FooterAction.Refresh, _refreshing ? Texts.Refreshing : Texts.Refresh, !_refreshing);
-        DrawAction(FooterAction.Configure, Texts.PanelSettings, true);
+        DrawAction(FooterAction.Refresh, _refreshing ? Texts.Refreshing : Texts.Refresh);
+        DrawAction(FooterAction.Configure, Texts.PanelSettings);
         if (!_nativeBorder)
             ControlPaint.DrawBorder(g, ClientRectangle, _border, ButtonBorderStyle.Solid);
 
-        void DrawAction(FooterAction action, string text, bool enabled)
+        void DrawAction(FooterAction action, string text)
         {
             var bounds = ActionBounds(action);
+            bool enabled = IsEnabled(action);
             double level = enabled ? _hoverLevel[(int)action] : 0;
             bool pressed = enabled && _pressed == action && _hover == action;
             if (pressed || level > 0)
@@ -532,8 +545,10 @@ internal sealed class ProviderPanel : Form
         Invalidate(Footer);
     }
 
+    private bool IsEnabled(FooterAction action) => action != FooterAction.Refresh || !_refreshing;
+
     private double HoverTarget(FooterAction action) => action != FooterAction.None
-        && (_hover == action || _pressed == action) && !(action == FooterAction.Refresh && _refreshing) ? 1 : 0;
+        && (_hover == action || _pressed == action) && IsEnabled(action) ? 1 : 0;
 
     private void StepHover()
     {
@@ -552,28 +567,23 @@ internal sealed class ProviderPanel : Form
         Invalidate(Footer);
     }
 
-    private void FillRounded(Graphics g, Color color, Rectangle bounds, int radius)
-    {
-        if (bounds.Width <= 0 || bounds.Height <= 0) return;
-        int d = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
-        using var path = new GraphicsPath();
-        path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-        path.AddArc(bounds.Right - d - 1, bounds.Y, d, d, 270, 90);
-        path.AddArc(bounds.Right - d - 1, bounds.Bottom - d - 1, d, d, 0, 90);
-        path.AddArc(bounds.X, bounds.Bottom - d - 1, d, d, 90, 90);
-        path.CloseFigure();
-        g.FillPath(BrushFor(color), path);
-    }
+    // Redondeado del pie: resta un píxel en los bordes derecho e inferior.
+    private void FillRounded(Graphics g, Color color, Rectangle bounds, int radius) =>
+        FillShape(g, color, bounds, radius * 2, 1);
 
-    private void FillPill(Graphics g, Color color, Rectangle bounds)
+    // Píldora de las barras y del desplazador: el alto hace de diámetro y no resta bordes.
+    private void FillPill(Graphics g, Color color, Rectangle bounds) =>
+        FillShape(g, color, bounds, bounds.Height, 0);
+
+    private void FillShape(Graphics g, Color color, Rectangle bounds, int diameter, int inset)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        int d = Math.Min(diameter, Math.Min(bounds.Width, bounds.Height));
         using var path = new GraphicsPath();
-        int d = Math.Min(bounds.Width, bounds.Height);
         path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
-        path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
-        path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
-        path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+        path.AddArc(bounds.Right - d - inset, bounds.Y, d, d, 270, 90);
+        path.AddArc(bounds.Right - d - inset, bounds.Bottom - d - inset, d, d, 0, 90);
+        path.AddArc(bounds.X, bounds.Bottom - d - inset, d, d, 90, 90);
         path.CloseFigure();
         g.FillPath(BrushFor(color), path);
     }
@@ -586,7 +596,7 @@ internal sealed class ProviderPanel : Form
     }
 
     private FooterAction HitAction(Point point) => ActionBounds(FooterAction.Configure).Contains(point)
-        ? FooterAction.Configure : !_refreshing && ActionBounds(FooterAction.Refresh).Contains(point)
+        ? FooterAction.Configure : IsEnabled(FooterAction.Refresh) && ActionBounds(FooterAction.Refresh).Contains(point)
         ? FooterAction.Refresh : FooterAction.None;
 
     internal void ScrollWheel(int delta, int lines)
@@ -685,7 +695,7 @@ internal sealed class ProviderPanel : Form
             case Keys.End: ScrollTo(MaximumScroll); break;
             case Keys.Tab:
             case Keys.Shift | Keys.Tab:
-                _keyboardAction = !_refreshing && (_keyboardAction == FooterAction.Configure
+                _keyboardAction = IsEnabled(FooterAction.Refresh) && (_keyboardAction == FooterAction.Configure
                     || (_keyboardAction == FooterAction.None && keyData == Keys.Tab))
                     ? FooterAction.Refresh : FooterAction.Configure;
                 Invalidate(Footer);
@@ -701,7 +711,7 @@ internal sealed class ProviderPanel : Form
 
     private async void InvokeAction(FooterAction action)
     {
-        if (action == FooterAction.Refresh && !_refreshing) await _refresh();
+        if (action == FooterAction.Refresh && IsEnabled(action)) await _refresh();
         if (action == FooterAction.Configure)
         {
             Dismiss();

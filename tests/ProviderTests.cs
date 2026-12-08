@@ -417,11 +417,11 @@ internal static class ProviderTests
         finally { Directory.Delete(agyDir, true); }
 
         var localNow = new DateTimeOffset(2024, 12, 26, 12, 0, 0, TimeZoneInfo.Local.GetUtcOffset(new DateTime(2024, 12, 26, 12, 0, 0)));
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, localNow.Offset), localNow) == "Reinicio 21:10",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, localNow.Offset), localNow) == "Reinicio 21:10",
             "Same-day reset must show only the time without colon");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, localNow.Offset), localNow) == "Reinicio mañana 13:30",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, localNow.Offset), localNow) == "Reinicio mañana 13:30",
             "Next-day reset must show mañana and time");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, localNow.Offset), localNow) == "Reinicio lun 30/12 23:59",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, localNow.Offset), localNow) == "Reinicio lun 30/12 23:59",
             "Later reset must show abbreviated weekday, date and time without colon or trailing dot");
 
         Console.WriteLine("OK: Go/Gemini parsing, Antigravity auth wait and deadline, reset formatting, backoff, settings and ordering.");

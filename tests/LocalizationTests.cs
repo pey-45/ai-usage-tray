@@ -108,9 +108,9 @@ internal static class LocalizationTests
             && Texts.WindowTag(MetricWindow.Weekly) == "7d"
             && Texts.WindowTag(MetricWindow.Monthly) == "M",
             "Spanish metric tags must avoid W for the weekly window");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, now.Offset), now) == "Reinicio 21:10",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, now.Offset), now) == "Reinicio 21:10",
             "Spanish same-day resets must keep the 24-hour time");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, now.Offset), now) == "Reinicio mañana 13:30",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, now.Offset), now) == "Reinicio mañana 13:30",
             "Spanish next-day resets must say mañana");
         Check(Texts.Describe(new ProviderError(ErrorCode.Limited, SourceKey.Claude,
                 RetryAt: new DateTimeOffset(2024, 12, 26, 9, 0, 0, now.Offset)), now)
@@ -130,11 +130,11 @@ internal static class LocalizationTests
             && Texts.WindowTag(MetricWindow.Weekly) == "W"
             && Texts.WindowTag(MetricWindow.Monthly) == "M",
             "English metric tags must stay S/W/M");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, now.Offset), now) == "Resets 9:10 PM",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 26, 21, 10, 0, now.Offset), now) == "Resets 9:10 PM",
             "English same-day resets must use the 12-hour clock");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, now.Offset), now) == "Resets tomorrow 1:30 PM",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 27, 13, 30, 0, now.Offset), now) == "Resets tomorrow 1:30 PM",
             "English next-day resets must say tomorrow");
-        Check(ProviderPanel.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, now.Offset), now) == "Resets Mon 12/30 11:59 PM",
+        Check(Texts.FormatReset(new DateTimeOffset(2024, 12, 30, 23, 59, 0, now.Offset), now) == "Resets Mon 12/30 11:59 PM",
             "English later resets must use the English weekday and month/day order");
         Check(Texts.Describe(new ProviderError(ErrorCode.Limited, SourceKey.Claude,
                 RetryAt: new DateTimeOffset(2024, 12, 26, 9, 0, 0, now.Offset)), now)
