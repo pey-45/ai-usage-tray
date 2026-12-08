@@ -8,6 +8,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <Product>AI Usage Tray</Product>
     <AssemblyTitle>AI Usage Tray</AssemblyTitle>
+    <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests\**\*.cs;artifacts\**\*.cs" />

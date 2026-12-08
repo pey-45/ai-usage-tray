@@ -195,7 +195,7 @@ internal sealed class ConfigurationForm : Form
     }
 
     private static ListView CreateProviderList() => new() { View = View.Details, CheckBoxes = true, FullRowSelect = true,
-        MultiSelect = false, HideSelection = false, ShowItemToolTips = true, Dock = DockStyle.Top };
+        MultiSelect = false, HideSelection = false, Dock = DockStyle.Top };
 
     private static TableLayoutPanel CreateProviderLayout()
     {

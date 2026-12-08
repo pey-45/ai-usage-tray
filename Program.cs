@@ -676,9 +676,7 @@ internal sealed class TrayApp : ApplicationContext
         }
 
         private static nint SetOwnerWindow(nint window, nint owner) =>
-            nint.Size == 8
-                ? SetWindowLongPtrW(window, GwlpHwndParent, owner)
-                : SetWindowLongW(window, GwlpHwndParent, owner);
+            SetWindowLongPtrW(window, GwlpHwndParent, owner);
 
         protected override void OnMouseEnter(EventArgs e)
         {
@@ -1040,7 +1038,7 @@ internal sealed class TrayApp : ApplicationContext
                 || processName.Equals("ScreenClippingHost", StringComparison.OrdinalIgnoreCase));
 
         private static long GetExStyle(nint window) =>
-            (nint.Size == 8 ? GetWindowLongPtrW(window, GwlExStyle) : GetWindowLongW(window, GwlExStyle)).ToInt64();
+            GetWindowLongPtrW(window, GwlExStyle).ToInt64();
 
         private static bool CoversScreen(int left, int top, int right, int bottom, Rectangle screen) =>
             left <= screen.Left && top <= screen.Top && right >= screen.Right && bottom >= screen.Bottom;
@@ -1171,14 +1169,8 @@ internal sealed class TrayApp : ApplicationContext
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
         private static extern nint SetWindowLongPtrW(nint window, int index, nint newValue);
 
-        [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
-        private static extern nint SetWindowLongW(nint window, int index, nint newValue);
-
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
         private static extern nint GetWindowLongPtrW(nint window, int index);
-
-        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
-        private static extern nint GetWindowLongW(nint window, int index);
     }
 
 }

@@ -25,11 +25,8 @@ internal static class WidgetTests
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern nint GetWindowLongPtrW(nint window, int index);
 
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
-    private static extern nint GetWindowLongW(nint window, int index);
-
     private static long GetExStyle(nint window) =>
-        (nint.Size == 8 ? GetWindowLongPtrW(window, GwlExStyle) : GetWindowLongW(window, GwlExStyle)).ToInt64();
+        GetWindowLongPtrW(window, GwlExStyle).ToInt64();
 
     private static bool IsWindowAbove(nint window, nint target)
     {
