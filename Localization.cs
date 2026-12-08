@@ -191,7 +191,7 @@ internal static class Texts
     };
 
     // Abreviatura corta compartida por el widget y el resumen de Configuración.
-    public static string WindowTag(string window) => window switch
+    public static string WindowTag(string? window) => window switch
     {
         MetricWindow.Session => "S",
         MetricWindow.Weekly => L("7d", "W"),

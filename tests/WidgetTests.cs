@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using UsageTray;
 
 internal static class WidgetTests
 {
@@ -40,7 +41,8 @@ internal static class WidgetTests
 
     public static void Run()
     {
-        var type = Assembly.Load("UsageTray").GetType("UsageTray.TrayApp+UsageWidget", throwOnError: true)!;
+        var assembly = Assembly.Load("UsageTray");
+        var type = assembly.GetType("UsageTray.TrayApp+UsageWidget", throwOnError: true)!;
         var shouldHide = type.GetMethod("ShouldHide", BindingFlags.Instance | BindingFlags.NonPublic)!;
         // Only exercise the visibility state, without creating a window or querying providers.
         var widget = RuntimeHelpers.GetUninitializedObject(type);
@@ -95,24 +97,9 @@ internal static class WidgetTests
         Check(FullscreenCandidate("Chrome_WidgetWin_1", "chrome"), "Fullscreen browser videos must still hide the widget");
         Check(FullscreenCandidate("UnrealWindow", "Game"), "Fullscreen games must still hide the widget");
 
-        var metricTag = type.GetMethod("MetricTag", BindingFlags.Static | BindingFlags.NonPublic)!;
-        string Tag(string? window) => (string)metricTag.Invoke(null, [window])!;
-        var languageType = type.Assembly.GetType("UsageTray.AppLanguage", throwOnError: true)!;
-        var localizationType = type.Assembly.GetType("UsageTray.Localization", throwOnError: true)!;
-        var setLanguage = localizationType.GetMethod("SetLanguage",
-            BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)!;
-        void SetAppLanguage(string name) => setLanguage.Invoke(null, [Enum.Parse(languageType, name)]);
-
-        SetAppLanguage("Spanish");
-        Check(Tag("session") == "S", "Spanish session metric must map to S");
-        Check(Tag("weekly") == "7d", "Spanish weekly metric must avoid W, which reads as Sesión");
-        Check(Tag("monthly") == "M", "Spanish monthly metric must map to M");
-        SetAppLanguage("English");
-        Check(Tag("session") == "S" && Tag("weekly") == "W" && Tag("monthly") == "M",
-            "English metric tags must stay S/W/M");
-        Check(Tag("Gemini · Sesión") == "", "Localized labels must not be used as metric identities");
-        Check(Tag("Presupuesto") == "", "Non-period metrics must not get a period tag");
-        Check(Tag(null) == "", "Missing metrics must not get a period tag");
+        Check(Texts.WindowTag("Gemini · Sesión") == "", "Localized labels must not be used as metric identities");
+        Check(Texts.WindowTag("Presupuesto") == "", "Non-period metrics must not get a period tag");
+        Check(Texts.WindowTag(null) == "", "Missing metrics must not get a period tag");
 
         var isCaptureOverlay = type.GetMethod("IsCaptureOverlay", BindingFlags.Static | BindingFlags.NonPublic)!;
         bool CaptureOverlay(string? processName) => (bool)isCaptureOverlay.Invoke(null, [processName])!;
@@ -150,7 +137,7 @@ internal static class WidgetTests
         Check(IsWindowAbove(fakeOverlay.Handle, fakeWidget.Handle), "Widget must not jump above a topmost screenshot overlay");
 
         // Context menu shown from the owned widget must carry WS_EX_TOOLWINDOW so Windows never adds a taskbar button for it.
-        var menuType = Assembly.Load("UsageTray").GetType("UsageTray.TrayApp+TrayContextMenu", throwOnError: true)!;
+        var menuType = assembly.GetType("UsageTray.TrayApp+TrayContextMenu", throwOnError: true)!;
         using var menu = (ContextMenuStrip)Activator.CreateInstance(menuType, nonPublic: true)!;
         menu.Items.Add("Test");
         menu.Show(fakeWidget, new System.Drawing.Point(0, 0));

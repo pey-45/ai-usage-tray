@@ -1,6 +1,7 @@
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
+using static UsageTray.NativeMethods;
 
 namespace UsageTray;
 
@@ -11,11 +12,9 @@ internal sealed class ProviderPanel : Form
     private const int OpenMilliseconds = 250, CloseMilliseconds = 160;
     internal static bool AnimationsEnabled = true;
     private const int DwmUseImmersiveDarkMode = 20, DwmCornerPreference = 33, DwmBorderColor = 34;
-    private const uint SwpNoSize = 0x0001, SwpNoMove = 0x0002, SwpNoZOrder = 0x0004;
-    private const uint SwpNoActivate = 0x0010, SwpShowWindow = 0x0040;
+    private const uint SwpNoZOrder = 0x0004, SwpShowWindow = 0x0040;
     private const TextFormatFlags Wrap = TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl
         | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
-    private static readonly nint HwndTopmost = -1;
 
     private readonly Func<Task> _refresh;
     private readonly Action _configure;
@@ -754,18 +753,7 @@ internal sealed class ProviderPanel : Form
     private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
     [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int width, int height, uint flags);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindow(nint hwnd);
-
-    [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(nint hwnd);
-
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmFlush();
 
     [DllImport("user32.dll")]
     private static extern nint MonitorFromPoint(Point point, uint flags);
@@ -773,14 +761,32 @@ internal sealed class ProviderPanel : Form
     [DllImport("user32.dll")]
     private static extern nint MonitorFromWindow(nint hwnd, uint flags);
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindowVisible(nint hwnd);
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint FindWindowEx(nint parent, nint after, string className, string? windowName);
-
     [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SystemParametersInfo(uint action, uint param, [MarshalAs(UnmanagedType.Bool)] ref bool value, uint winIni);
+}
+
+// P/Invoke y constantes compartidos por el panel y el widget.
+internal static class NativeMethods
+{
+    internal const uint SwpNoSize = 0x0001, SwpNoMove = 0x0002, SwpNoActivate = 0x0010;
+    internal static readonly nint HwndTopmost = -1;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int width, int height, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool SetForegroundWindow(nint window);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
+    internal static extern nint FindWindowEx(nint parent, nint after, string className, string? windowName);
+
+    [DllImport("dwmapi.dll")]
+    internal static extern int DwmFlush();
 }

@@ -4,6 +4,7 @@ using System.Drawing.Text;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Win32;
+using static UsageTray.NativeMethods;
 
 namespace UsageTray;
 
@@ -59,8 +60,10 @@ internal sealed class TrayApp : ApplicationContext
     private IReadOnlyList<AlertRule> _alertRules = [];
     private bool _refreshAgain;
     private readonly ProviderPanel _panel;
+#if DEBUG
     // Acción del clic en la notificación mientras la configuración muestra una vista previa.
     private Action? _previewOpen;
+#endif
     private bool _refreshing;
     private bool _configuring;
     private bool _closing;
@@ -110,7 +113,7 @@ internal sealed class TrayApp : ApplicationContext
                 if (!_closing && !widget.IsDisposed && widget.IsHandleCreated)
                     widget.BeginInvoke(OpenFromNotification);
             }
-            catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException) { }
+            catch (InvalidOperationException) { }
         });
 
         _widgetTimer.Tick += (_, _) =>
@@ -153,10 +156,6 @@ internal sealed class TrayApp : ApplicationContext
         _menu.Show(_widget, location);
     }
 
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetForegroundWindow(nint window);
-
     private async void Start(object? sender, EventArgs args)
     {
         Application.Idle -= Start;
@@ -182,7 +181,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void ApplyLanguage(AppLanguage language)
     {
-        if (_language == language && Localization.Language == language) return;
+        if (_language == language) return;
         _language = language;
         Localization.SetLanguage(language);
         UpdateMenuText();
@@ -213,7 +212,6 @@ internal sealed class TrayApp : ApplicationContext
 #endif
             );
             var result = form.ShowDialog();
-            _previewOpen = null;
 #if DEBUG
             showUsage = form.OpenUsageRequested;
 #endif
@@ -238,7 +236,13 @@ internal sealed class TrayApp : ApplicationContext
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         { MessageBox.Show(Texts.StartupSettingsFailed, RunValue); }
-        finally { _configuring = false; _previewOpen = null; }
+        finally
+        {
+            _configuring = false;
+#if DEBUG
+            _previewOpen = null;
+#endif
+        }
 #if DEBUG
         if (showUsage && !_closing) TogglePanel();
 #endif
@@ -324,7 +328,9 @@ internal sealed class TrayApp : ApplicationContext
         if (_closing) return;
         if (_configuring)
         {
+#if DEBUG
             _previewOpen?.Invoke();
+#endif
             return;
         }
         _panel.OpenAt(PanelAnchor);
@@ -408,9 +414,6 @@ internal sealed class TrayApp : ApplicationContext
         private const int ToolWindow = 0x80;
         private const int NoActivate = 0x08000000;
         private const int Layered = 0x80000;
-        private const uint SwpNoSize = 0x0001;
-        private const uint SwpNoMove = 0x0002;
-        private const uint SwpNoActivate = 0x0010;
         private const uint SwpNoOwnerZOrder = 0x0200;
         private const int GwlpHwndParent = -8;
         private const int GwlExStyle = -20;
@@ -424,7 +427,6 @@ internal sealed class TrayApp : ApplicationContext
         private const uint UlwAlpha = 2;
         private const byte AcSrcAlpha = 1;
         private const uint DwmwaCloaked = 14;
-        private static readonly nint HwndTopmost = -1;
 
         private readonly TrayApp _tray;
         private readonly Dictionary<string, Image> _logos = LoadLogos();
@@ -446,7 +448,7 @@ internal sealed class TrayApp : ApplicationContext
         // Resaltado al pasar el ratón con fundido, como los iconos de la barra de tareas (0..1).
         // Medido sobre el resaltado de los iconos de la barra de Windows 11: fundido lineal de 83 ms en ambos sentidos
         // (ControlFasterAnimationDuration de WinUI).
-        private const int HoverInMilliseconds = 83, HoverOutMilliseconds = 83;
+        private const int HoverMilliseconds = 83;
         private double _hoverLevel;
         // Se avanza un paso por fotograma compuesto (DwmFlush), como Windows; un Timer de WinForms no baja de ~16 ms.
         private bool _hoverAnimating;
@@ -483,7 +485,7 @@ internal sealed class TrayApp : ApplicationContext
             }
         }
 
-        public int ScalePixel(int value) => (int)Math.Round(value * DeviceDpi / 96d);
+        private int ScalePixel(int value) => (int)Math.Round(value * DeviceDpi / 96d);
 
         public void UpdateReading()
         {
@@ -584,13 +586,13 @@ internal sealed class TrayApp : ApplicationContext
                         {
                             var provider = providers[p];
                             if (i >= WidgetMetricCount(provider)) continue;
-                            var metric = provider.Reading.Metrics.Where(m => m.ShowInWidget).ElementAtOrDefault(i);
+                            var metric = VisibleMetric(provider, i);
                             string text = provider.Reading.Error is not null && provider.UpdatedAt is null
                                 ? (i == 0 ? "!" : "")
                                 : metric?.Text ?? "--";
                             if (text.Length > 0)
                                 maxWidth = Math.Max(maxWidth, graphics.MeasureString(text, _numberFont, PointF.Empty, format).Width);
-                            string tag = MetricTag(metric?.Window);
+                            string tag = Texts.WindowTag(metric?.Window);
                             if (tag.Length > 0)
                                 maxTagWidth = Math.Max(maxTagWidth, graphics.MeasureString(tag, _tagFont, PointF.Empty, format).Width);
                         }
@@ -659,6 +661,9 @@ internal sealed class TrayApp : ApplicationContext
                 SetWindowPos(window, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
         }
 
+        // Confirmación antes de ocultar por pantalla completa o barra autooculta.
+        private const int HideDelayMilliseconds = 500;
+
         private bool ShouldHide(bool taskbarHidden, nint fullscreenWindow, long now)
         {
             if (!taskbarHidden) _taskbarHiddenSince = null;
@@ -666,8 +671,8 @@ internal sealed class TrayApp : ApplicationContext
             if (fullscreenWindow == 0 || fullscreenWindow != _fullscreenWindow) _fullscreenSince = null;
             if (fullscreenWindow != 0) _fullscreenSince ??= now;
             _fullscreenWindow = fullscreenWindow;
-            return (_taskbarHiddenSince is { } taskbarSince && now - taskbarSince >= 500)
-                || (_fullscreenSince is { } fullscreenSince && now - fullscreenSince >= 500);
+            return (_taskbarHiddenSince is { } taskbarSince && now - taskbarSince >= HideDelayMilliseconds)
+                || (_fullscreenSince is { } fullscreenSince && now - fullscreenSince >= HideDelayMilliseconds);
         }
 
         private static nint SetOwnerWindow(nint window, nint owner) =>
@@ -715,8 +720,8 @@ internal sealed class TrayApp : ApplicationContext
             _hoverClock.Restart();
             double target = _hover ? 1 : 0;
             _hoverLevel = _hover
-                ? Math.Min(1, _hoverLevel + elapsed / HoverInMilliseconds)
-                : Math.Max(0, _hoverLevel - elapsed / HoverOutMilliseconds);
+                ? Math.Min(1, _hoverLevel + elapsed / HoverMilliseconds)
+                : Math.Max(0, _hoverLevel - elapsed / HoverMilliseconds);
             Render();
             if (_hoverLevel == target)
             {
@@ -731,18 +736,19 @@ internal sealed class TrayApp : ApplicationContext
         private static int WidgetMetricCount(ProviderState provider) =>
             provider.Definition.Id == "opencode" ? 3 : 2;
 
-        private static string MetricTag(string? window) =>
-            window is null ? "" : Texts.WindowTag(window);
+        private static UsageMetric? VisibleMetric(ProviderState provider, int index) =>
+            provider.Reading.Metrics.Where(m => m.ShowInWidget).ElementAtOrDefault(index);
+
+        private int MetricColumnWidth(int column, int tag) => column + (tag > 0 ? ScalePixel(1) + tag : 0);
 
         private int ComputeBlockWidth(int blockIndex)
         {
             var cols = _blockColumnWidths[blockIndex];
             var tags = _blockTagWidths[blockIndex];
-            int tagGap = ScalePixel(1);
             int innerGap = ScalePixel(6);
             int metricsWidth = Math.Max(0, cols.Length - 1) * innerGap;
             for (int i = 0; i < cols.Length; i++)
-                metricsWidth += cols[i] + (tags[i] > 0 ? tagGap + tags[i] : 0);
+                metricsWidth += MetricColumnWidth(cols[i], tags[i]);
             return _logoSize + innerGap + metricsWidth;
         }
 
@@ -897,49 +903,37 @@ internal sealed class TrayApp : ApplicationContext
                         float x = left + logoSize + innerGap;
                         if (provider.Reading.Error is not null && provider.UpdatedAt is null)
                         {
-                            DrawNumber("!", new RectangleF(x, top, cols[0], height), muted);
+                            DrawText("!", _numberFont, new RectangleF(x, top, cols[0], height), alignment, muted);
                             return;
                         }
 
                         int metricCount = Math.Min(WidgetMetricCount(provider), cols.Length);
-                        var widgetMetrics = provider.Reading.Metrics.Where(m => m.ShowInWidget).ToArray();
-                        int tagGap = ScalePixel(1);
                         for (int i = 0; i < metricCount; i++)
                         {
-                            var metric = widgetMetrics.ElementAtOrDefault(i);
+                            var metric = VisibleMetric(provider, i);
                             var color = provider.Reading.Error is not null ? muted
                                 : metric?.Percent is { } percent ? UsageColor(percent, _dark)
                                 : _dark ? Color.WhiteSmoke : Color.FromArgb(28, 28, 28);
                             var column = new RectangleF(x, top, cols[i], height);
-                            DrawNumber(metric?.Text ?? "--", column, color);
-                            string tag = MetricTag(metric?.Window);
+                            DrawText(metric?.Text ?? "--", _numberFont, column, alignment, color);
+                            string tag = Texts.WindowTag(metric?.Window);
                             if (tag.Length > 0)
-                                DrawTag(tag, column.Right + tagGap, tags[i], muted);
-                            x += cols[i] + (tags[i] > 0 ? tagGap + tags[i] : 0) + innerGap;
+                                DrawText(tag, _tagFont, new RectangleF(column.Right + ScalePixel(1), top + ScalePixel(1),
+                                    tags[i] + ScalePixel(2), height), tagAlignment, muted);
+                            x += MetricColumnWidth(cols[i], tags[i]) + innerGap;
                         }
+                    }
 
-                        void DrawNumber(string text, RectangleF column, Color color)
-                        {
-                            var shadow = column;
-                            shadow.Offset(0, ScalePixel(1));
-                            using var shade = new SolidBrush(Color.FromArgb(_tray._refreshing ? 77 : 153,
-                                _dark ? Color.Black : Color.White));
-                            using var number = new SolidBrush(color);
-                            graphics.DrawString(text, _numberFont, shade, shadow, alignment);
-                            graphics.DrawString(text, _numberFont, number, column, alignment);
-                        }
-
-                        void DrawTag(string tag, float tagX, int tagWidth, Color color)
-                        {
-                            var rect = new RectangleF(tagX, top + ScalePixel(1), tagWidth + ScalePixel(2), height);
-                            var shadow = rect;
-                            shadow.Offset(0, ScalePixel(1));
-                            using var shade = new SolidBrush(Color.FromArgb(_tray._refreshing ? 77 : 153,
-                                _dark ? Color.Black : Color.White));
-                            using var brush = new SolidBrush(color);
-                            graphics.DrawString(tag, _tagFont, shade, shadow, tagAlignment);
-                            graphics.DrawString(tag, _tagFont, brush, rect, tagAlignment);
-                        }
+                    // Sombra común del número y de su etiqueta: 1 px desplazada, más tenue mientras se refresca.
+                    void DrawText(string text, Font font, RectangleF rect, StringFormat format, Color color)
+                    {
+                        var shadow = rect;
+                        shadow.Offset(0, ScalePixel(1));
+                        using var shade = new SolidBrush(Color.FromArgb(_tray._refreshing ? 77 : 153,
+                            _dark ? Color.Black : Color.White));
+                        using var brush = new SolidBrush(color);
+                        graphics.DrawString(text, font, shade, shadow, format);
+                        graphics.DrawString(text, font, brush, rect, format);
                     }
                 }
 
@@ -1031,8 +1025,6 @@ internal sealed class TrayApp : ApplicationContext
             var name = new StringBuilder(256);
             GetClassName(window, name, name.Capacity);
             string className = name.ToString();
-            if (IsShellOnlyClass(className))
-                return false;
 
             string? processName = GetProcessName(pid);
             if (!IsFullscreenCandidate(className, processName))
@@ -1059,6 +1051,13 @@ internal sealed class TrayApp : ApplicationContext
                 or "XamlExplorerHostIslandWindow" or "ControlCenterWindow" or "Shell_InputSwitchTopLevelWindow"
                 or "Shell_Dialog" or "MultitaskingViewFrame" or "TaskListThumbnailWnd" or "TaskListOverlayWnd";
 
+        // Procesos del shell que nunca cuentan como pantalla completa.
+        private static readonly HashSet<string> ShellProcesses = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "explorer", "ShellHost", "ShellExperienceHost", "StartMenuExperienceHost", "SearchHost", "SearchApp",
+            "TextInputHost"
+        };
+
         private static bool IsFullscreenCandidate(string className, string? processName)
         {
             if (IsShellOnlyClass(className))
@@ -1067,13 +1066,7 @@ internal sealed class TrayApp : ApplicationContext
             if (string.IsNullOrEmpty(processName))
                 return className != "Windows.UI.Core.CoreWindow";
 
-            return !processName.Equals("explorer", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("ShellHost", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("ShellExperienceHost", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("SearchHost", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("SearchApp", StringComparison.OrdinalIgnoreCase)
-                && !processName.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase);
+            return !ShellProcesses.Contains(processName);
         }
 
         private static string? GetProcessName(uint pid)
@@ -1124,9 +1117,6 @@ internal sealed class TrayApp : ApplicationContext
         private static extern bool UpdateLayeredWindow(nint window, nint destinationDc, in Point destination,
             in Size size, nint sourceDc, in Point source, uint colorKey, in BlendFunction blend, uint flags);
 
-        [DllImport("dwmapi.dll")]
-        private static extern int DwmFlush();
-
         [DllImport("gdi32.dll")]
         private static extern nint CreateCompatibleDC(nint dc);
 
@@ -1150,10 +1140,6 @@ internal sealed class TrayApp : ApplicationContext
         private static extern bool IsZoomed(nint window);
 
         [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool IsWindowVisible(nint window);
-
-        [DllImport("user32.dll")]
         private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
 
         [DllImport("dwmapi.dll")]
@@ -1161,9 +1147,6 @@ internal sealed class TrayApp : ApplicationContext
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
         private static extern nint FindWindow(string className, string? windowName);
-
-        [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
-        private static extern nint FindWindowEx(nint parent, nint after, string className, string? windowName);
 
         // Win32 writes a RECT (left, top, right, bottom) into the four integer fields.
         [DllImport("user32.dll")]
@@ -1181,10 +1164,6 @@ internal sealed class TrayApp : ApplicationContext
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
         private static extern int GetClassName(nint window, StringBuilder name, int maxCount);
-
-        [DllImport("user32.dll")]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool SetWindowPos(nint window, nint insertAfter, int x, int y, int cx, int cy, uint flags);
 
         [DllImport("user32.dll")]
         private static extern nint GetWindow(nint window, uint command);
