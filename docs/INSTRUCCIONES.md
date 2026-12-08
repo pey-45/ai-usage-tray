@@ -20,9 +20,9 @@ que muestre el uso de Claude y de Codex: ventana de 5 h y semanal.
 1. Leer `%USERPROFILE%\.claude\.credentials.json` → `claudeAiOauth.accessToken` y `claudeAiOauth.expiresAt`
    (ms epoch). Solo lectura: la app NO escribe nunca este fichero.
 2. Si `expiresAt` ya pasó, o la petición devuelve 401: ejecutar oculto (`CreateNoWindow`, sin shell)
-   `claude auth status` (está en el PATH; si no, `%USERPROFILE%\.local\bin\claude.exe`), esperar a que
+   `claude mcp list` (está en el PATH; si no, `%USERPROFILE%\.local\bin\claude.exe`), esperar a que
    termine (timeout 30 s), volver a leer el fichero y reintentar una sola vez. Ese comando renueva el token
-   y lo guarda él mismo.
+   y lo guarda él mismo. `claude auth status` NO lo renueva (comprobado con Claude Code 2.1.337).
 3. `GET https://api.anthropic.com/api/oauth/usage` con cabeceras
    `Authorization: Bearer <token>`, `anthropic-beta: oauth-2025-04-20`, `User-Agent: usage-tray`.
    Respuesta real (recortada):
@@ -74,7 +74,12 @@ que muestre el uso de Claude y de Codex: ventana de 5 h y semanal.
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` con la ruta del exe), "Salir".
 
 ## Refresco
-- Al arrancar y luego con un `System.Windows.Forms.Timer` cada 3 minutos. Claude con `HttpClient` estático
+- Al arrancar se muestra el último dato válido guardado en `%LOCALAPPDATA%\AI Usage Tray\last-readings.json`
+  (solo porcentajes y reinicios; se descartan los límites ya reiniciados) y se consulta enseguida.
+- Se consultan todos los proveedores, también los no activados (estos, cada 5 min como mínimo), para que estén
+  al día al activarlos; solo los activados se muestran y avisan. Tras un error se reintenta a los 30 s y la espera
+  se duplica hasta 15 min, salvo que el proveedor indique `Retry-After`.
+- Después, con un `System.Windows.Forms.Timer`. Claude con `HttpClient` estático
   (timeout 15 s) y `async/await`, sin bloquear la UI. Codex además se relee cada 30 s (es local y barato).
 - Una sola instancia (`Mutex` con nombre); si ya hay una abierta, salir sin hacer nada.
 

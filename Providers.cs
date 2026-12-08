@@ -28,19 +28,29 @@ internal sealed class ProviderState(ProviderDefinition definition, ProviderPrefe
     public DateTimeOffset? UpdatedAt { get; set; }
     public DateTimeOffset DueAt { get; set; }
     public ProviderQueries Queries { get; } = queries ?? new ProviderQueries();
-    private TimeSpan NormalInterval => TimeSpan.FromMinutes(Definition.Id is "claude" or "opencode" ? 5 : 1);
-    private TimeSpan? _interval;
+    // Los proveedores no mostrados se siguen consultando, más despacio, para que estén al día al activarlos.
+    private TimeSpan NormalInterval => TimeSpan.FromMinutes(
+        Definition.Id is "claude" or "opencode" || !Preference.Enabled ? 5 : 1);
+    // Tras un fallo (red aún no disponible al arrancar o al reanudar) se reintenta pronto y se espacia hasta 15 min.
+    private static readonly TimeSpan FirstRetry = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan MaxRetry = TimeSpan.FromMinutes(15);
+    private TimeSpan? _retry;
     public string DisplayName => Reading.IsDemo ? $"{Definition.Name} {Texts.Demo}" : Definition.Name;
     public string Status => ConnectionStatus(Reading, UpdatedAt is not null);
     public static string ConnectionStatus(ProviderReading reading, bool read) =>
         reading.Error is null && (read || reading.IsDemo) ? Texts.Connected : Texts.NotConnected;
-    public bool ShouldRead(DateTimeOffset now, bool manual) => Preference.Enabled && Queries.CanRead(now) && (manual || now >= DueAt);
+    public bool ShouldRead(DateTimeOffset now, bool manual) => Queries.CanRead(now) && (manual || now >= DueAt);
 
     public void ScheduleNext(ProviderReading reading, DateTimeOffset startedAt, DateTimeOffset completedAt)
     {
-        _interval = reading.Error is null ? NormalInterval
-            : TimeSpan.FromMinutes(Math.Min((_interval ?? NormalInterval).TotalMinutes * 2, 15));
-        DueAt = reading.RetryAt ?? (reading.Error is null ? startedAt : completedAt).Add(_interval.Value);
+        if (reading.Error is null)
+        {
+            _retry = null;
+            DueAt = startedAt.Add(NormalInterval);
+            return;
+        }
+        _retry = _retry is { } previous ? TimeSpan.FromTicks(Math.Min(previous.Ticks * 2, MaxRetry.Ticks)) : FirstRetry;
+        DueAt = reading.RetryAt ?? completedAt.Add(_retry.Value);
     }
 }
 
@@ -89,6 +99,59 @@ internal sealed record TrayPreferences(List<ProviderPreference> Providers, bool?
     [JsonIgnore]
     public IReadOnlyList<AlertRule> EffectiveAlertRules =>
         AlertRuleCatalog.WithDefaults(AlertRules ?? [], Providers);
+}
+
+internal sealed record SavedReading(string Id, IReadOnlyList<UsageMetric> Metrics, DateTimeOffset UpdatedAt);
+
+// Último dato válido de cada proveedor, para mostrarlo al arrancar mientras llega la primera consulta.
+// Solo porcentajes y reinicios: nunca tokens.
+internal static class ReadingCache
+{
+    internal static readonly string FilePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "last-readings.json");
+
+    public static void Restore(IEnumerable<ProviderState> providers, DateTimeOffset now, string? path = null)
+    {
+        List<SavedReading> saved;
+        try
+        {
+            path ??= FilePath;
+            if (!File.Exists(path)) return;
+            saved = JsonSerializer.Deserialize<List<SavedReading>>(File.ReadAllText(path)) ?? [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+                                          or NotSupportedException)
+        {
+            return;
+        }
+
+        foreach (var provider in providers)
+        {
+            if (saved.FirstOrDefault(item => item?.Id == provider.Definition.Id) is not { Metrics: not null } item)
+                continue;
+            // Un límite que ya se reinició dejaría un porcentaje falso.
+            var metrics = item.Metrics.Where(metric => metric is not null && (metric.ResetAt is null || metric.ResetAt > now))
+                .ToList();
+            if (metrics.Count == 0) continue;
+            provider.Reading = new(metrics);
+            provider.UpdatedAt = item.UpdatedAt;
+        }
+    }
+
+    public static void Save(IEnumerable<ProviderState> providers, string? path = null)
+    {
+        path ??= FilePath;
+        var items = providers
+            .Where(p => p.UpdatedAt is not null && !p.Reading.IsDemo && p.Reading.Metrics.Count > 0)
+            .Select(p => new SavedReading(p.Definition.Id, p.Reading.Metrics, p.UpdatedAt!.Value))
+            .ToList();
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, JsonSerializer.Serialize(items));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
 }
 
 internal static class ProviderSettings

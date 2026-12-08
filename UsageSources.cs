@@ -107,10 +107,12 @@ internal static class UsageSources
         {
             WorkingDirectory = Path.GetTempPath(),
         };
-        startInfo.ArgumentList.Add("auth");
-        startInfo.ArgumentList.Add("status");
+        // «claude auth status» no renueva un token caducado (comprobado con Claude Code 2.1.337); «claude mcp list»
+        // sí, y no gasta cuota. El job impide que arranque los servidores MCP locales. No se desactiva el tráfico
+        // no esencial porque podría saltarse la renovación.
+        startInfo.ArgumentList.Add("mcp");
+        startInfo.ArgumentList.Add("list");
         startInfo.Environment["DISABLE_AUTOUPDATER"] = "1";
-        startInfo.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
         return startInfo;
     }
 

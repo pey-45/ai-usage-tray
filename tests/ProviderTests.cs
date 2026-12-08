@@ -32,10 +32,55 @@ internal static class ProviderTests
             new() { Id = "opencode", Enabled = false }
         ]);
         Check(preferences.Count == Providers.All.Length && preferences[0].Id == "opencode", "Order, unknown IDs or duplicates");
-        var scheduled = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = false });
-        Check(!scheduled.ShouldRead(DateTimeOffset.Now, true), "Hidden providers must never poll");
-        scheduled.Preference.Enabled = true;
         var started = DateTimeOffset.UtcNow;
+        var hidden = new ProviderState(Providers.All[1], new() { Id = "codex", Enabled = false });
+        Check(hidden.ShouldRead(started, false), "Hidden providers must keep polling in the background");
+        hidden.ScheduleNext(new([]), started, started);
+        Check(!hidden.ShouldRead(started.AddMinutes(4), false) && hidden.ShouldRead(started.AddMinutes(5), false),
+            "Hidden providers poll every 5 minutes");
+        var failing = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+        var failure = new ProviderReading([], new(ErrorCode.NoConnection));
+        failing.ScheduleNext(failure, started, started);
+        Check(failing.DueAt == started.AddSeconds(30), "First retry after an error must be quick");
+        failing.ScheduleNext(failure, started, started);
+        Check(failing.DueAt == started.AddMinutes(1), "Retries must back off");
+        for (int i = 0; i < 10; i++) failing.ScheduleNext(failure, started, started);
+        Check(failing.DueAt == started.AddMinutes(15), "Retries must stop growing at 15 minutes");
+        failing.ScheduleNext(new([]), started, started);
+        failing.ScheduleNext(failure, started, started);
+        Check(failing.DueAt == started.AddSeconds(30), "A success must reset the retry delay");
+        var limited = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+        limited.ScheduleNext(new([], new(ErrorCode.Limited), started.AddMinutes(20)), started, started);
+        Check(limited.DueAt == started.AddMinutes(20), "Retry-After must win over the quick retry");
+
+        string cachePath = Path.Combine(Path.GetTempPath(), "UsageTray-cache-" + Guid.NewGuid() + ".json");
+        try
+        {
+            var source = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true })
+            {
+                Reading = new([new("five_hour", 42, started.AddHours(1)), new("seven_day", 10, started.AddMinutes(-1))]),
+                UpdatedAt = started
+            };
+            var demo = new ProviderState(Providers.All[1], new() { Id = "codex" })
+            {
+                Reading = new([new("five_hour", 5, started.AddHours(1))], IsDemo: true), UpdatedAt = started
+            };
+            ReadingCache.Save([source, demo], cachePath);
+            var restored = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+            var restoredDemo = new ProviderState(Providers.All[1], new() { Id = "codex" });
+            ReadingCache.Restore([restored, restoredDemo], started, cachePath);
+            Check(restored.UpdatedAt == started && restored.Reading.Error is null
+                && restored.Reading.Metrics.Count == 1 && restored.Reading.Metrics[0].Percent == 42,
+                "The last reading must be restored without limits that already reset");
+            Check(restoredDemo.UpdatedAt is null && restoredDemo.Reading.Metrics.Count == 0, "Demo readings must not be saved");
+            File.WriteAllText(cachePath, "{not json");
+            var broken = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
+            ReadingCache.Restore([broken], started, cachePath);
+            Check(broken.UpdatedAt is null, "A damaged cache must be ignored");
+        }
+        finally { File.Delete(cachePath); }
+
+        var scheduled = new ProviderState(Providers.All[0], new() { Id = "claude", Enabled = true });
         scheduled.ScheduleNext(new([]), started, started.AddSeconds(3));
         Check(!scheduled.ShouldRead(started.AddMinutes(4), false) && scheduled.ShouldRead(started.AddMinutes(5), false),
             "Claude interval must be counted from the start of the successful request");
@@ -243,8 +288,8 @@ internal static class ProviderTests
             "Gemini must query agy's non-interactive /usage command");
         var claudeStart = UsageSources.CreateClaudeRefreshStartInfo();
         Check(claudeStart.Environment["DISABLE_AUTOUPDATER"] == "1"
-            && claudeStart.Environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1",
-            "Claude refresh must disable the auto-updater and nonessential traffic");
+            && claudeStart.ArgumentList.SequenceEqual(["mcp", "list"]),
+            "Claude refresh must use a command that renews the token and disable the auto-updater");
         var codexStart = CodexUsageSource.CreateStartInfo("codex.exe");
         Check(codexStart.ArgumentList.SequenceEqual(["-c", "check_for_update_on_startup=false", "app-server"]),
             "Codex must disable startup update checks");
@@ -794,7 +839,6 @@ internal static class ProviderTests
             foreach (var id in new[] { "opencode" })
             {
                 var definition = Providers.All.Single(p => p.Id == id);
-                var preference = new ProviderPreference { Id = id };
                 Environment.SetEnvironmentVariable(variable, null);
                 var normal = await Providers.ReadAsync(definition);
                 Check(!normal.IsDemo, $"{id}: demo must be off by default");
@@ -805,10 +849,9 @@ internal static class ProviderTests
                 Check(demo.IsDemo && demo.Error is null && demo.Metrics.Count > 1, $"{id}: missing demo metrics");
                 Check(demo.Metrics[0].Percent is >= 0 and <= 100 && demo.Metrics[0].ResetAt > now,
                     $"{id}: widget must show a demo percentage with a future reset");
-                Check(!new ProviderState(definition, preference).ShouldRead(now, true), $"{id}: demo must respect visibility settings");
             }
         }
         finally { Environment.SetEnvironmentVariable(variable, original); }
-        Console.WriteLine("OK: demo opt-in, metrics, future resets and visibility.");
+        Console.WriteLine("OK: demo opt-in, metrics and future resets.");
     }
 }

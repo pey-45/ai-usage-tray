@@ -25,7 +25,7 @@ El detalle se consulta al abrir el panel con un clic izquierdo.
 
 - **Claude:** `GET https://api.anthropic.com/api/oauth/usage` con el token OAuth de Claude Code
   (`%USERPROFILE%\.claude\.credentials.json`). La app nunca escribe ese fichero: si el token ha caducado
-  ejecuta `claude auth status`, que lo renueva. El endpoint **no es oficial** y puede cambiar; limita las
+  ejecuta `claude mcp list`, que lo renueva. El endpoint **no es oficial** y puede cambiar; limita las
   peticiones, así que se consulta cada 5 min (hasta 15 min si devuelve error).
 - **Codex:** consulta cada minuto `account/rateLimits/read` del App Server oficial, que obtiene los
   límites actuales del servidor. Requiere Codex Desktop o Codex CLI con sesión de ChatGPT iniciada;
@@ -70,8 +70,10 @@ en la bandeja; su menú y el doble clic permiten volver a abrir la configuració
 Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json`. La aplicación usa las
 sesiones iniciadas en Claude Code, Codex, Antigravity y OpenCode.
 
-Solo se consultan los proveedores activados. Claude y OpenCode Go se consultan cada 5 minutos y los
-demás cada minuto. Los errores aumentan la espera hasta 15 minutos. Si falla una consulta, se conserva el último dato válido en gris y el panel
+Se consultan todos los proveedores, también los no activados (cada 5 minutos como mínimo), para que estén al
+día al activarlos. Claude y OpenCode Go se consultan cada 5 minutos y los demás cada minuto. Tras un error se
+reintenta a los 30 s y la espera se duplica hasta 15 minutos. Al arrancar se muestra el último dato válido
+guardado mientras llega la primera consulta. Si falla una consulta, se conserva el último dato válido en gris y el panel
 muestra el error y la hora de ese dato.
 
 ## Modo demo

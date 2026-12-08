@@ -84,6 +84,7 @@ internal sealed class TrayApp : ApplicationContext
         _widgetLayout = preferences.Layout;
         _alertRules = preferences.EffectiveAlertRules;
         SetProviders(preferences.Providers);
+        ReadingCache.Restore(_providers, DateTimeOffset.Now);
         _widget = CreateWidget();
         _panel = new ProviderPanel(() => RefreshAllAsync(), OpenConfiguration, _darkMode);
         _refreshItem.Click += async (_, _) => await RefreshAllAsync();
@@ -269,7 +270,10 @@ internal sealed class TrayApp : ApplicationContext
     {
         if (_closing) return;
         if (_refreshing) { _refreshAgain |= manual; return; }
-        var due = VisibleProviders.Where(provider => provider.ShouldRead(DateTimeOffset.Now, manual)).ToArray();
+        // También se consultan los proveedores no mostrados, para que al activarlos ya estén al día.
+        // Una actualización manual solo adelanta los visibles.
+        var due = _providers.Where(provider => provider.ShouldRead(DateTimeOffset.Now,
+            manual && provider.Preference.Enabled)).ToArray();
         if (due.Length == 0) return;
 
         _refreshing = true;
@@ -284,6 +288,8 @@ internal sealed class TrayApp : ApplicationContext
                 if (reading.Error is null) provider.UpdatedAt = DateTimeOffset.Now;
                 provider.ScheduleNext(reading, startedAt, DateTimeOffset.Now);
             }));
+            if (!_closing && due.Any(provider => provider.Reading.Error is null))
+                ReadingCache.Save(_providers);
         }
         finally
         {
