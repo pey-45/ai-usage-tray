@@ -23,7 +23,7 @@ internal static class Program
             Localization.SetLanguage(ProviderSettings.LoadLanguageOrDefault());
             var now = DateTimeOffset.Now;
             UsageNotifier.Show([
-                new("opencode", "OpenCode Go", [
+                new("OpenCode Go", [
                     new UsageAlertDetail(MetricWindow.Weekly, "85%", now.AddDays(3)),
                     new UsageAlertDetail(MetricWindow.Monthly, "82%", now.AddDays(12))
                 ])
@@ -344,7 +344,7 @@ internal sealed class TrayApp : ApplicationContext
             details.Add(new(rule.Window, $"{shown}%", metric?.ResetAt));
         }
         _previewOpen = open;
-        UsageNotifier.Show([new(provider.Definition.Id, provider.Definition.Name, details)]);
+        UsageNotifier.Show([new(provider.Definition.Name, details)]);
     }
 #endif
 

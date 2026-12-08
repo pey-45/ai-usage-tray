@@ -230,8 +230,8 @@ internal static class ProviderTests
             Reading = new([new(MetricWindow.Weekly, 95, weeklyReset)])
         };
         rules.Add(new(codex.Id, MetricWindow.Weekly, true, 80));
-        Check(alerts.Check([alertState, otherAlertState], rules, alertNow).Select(notice => notice.ProviderId)
-                .SequenceEqual([codex.Id]), "Only the provider with alerts enabled must notify");
+        Check(alerts.Check([alertState, otherAlertState], rules, alertNow).Select(notice => notice.ProviderName)
+                .SequenceEqual([codex.Name]), "Only the provider with alerts enabled must notify");
         alertState.Preference.AlertsEnabled = true;
         Check(alerts.Check([alertState], rules, alertNow).Count == 1, "Disabling alerts must not consume the reset window");
 
@@ -609,7 +609,7 @@ internal static class ProviderTests
                 var now = new DateTimeOffset(2024, 12, 26, 12, 0, 0,
                     TimeZoneInfo.Local.GetUtcOffset(new DateTime(2024, 12, 26, 12, 0, 0)));
                 var single = UsageAlertText.Build([
-                    new("opencode", "OpenCode Go", [
+                    new("OpenCode Go", [
                         new(MetricWindow.Weekly, "85%", new DateTimeOffset(2024, 12, 30, 23, 59, 0, now.Offset)),
                         new(MetricWindow.Monthly, "82%", null)
                     ])
@@ -617,8 +617,8 @@ internal static class ProviderTests
                 Check(single.Title == "OpenCode Go: cerca del límite", "A single-provider notification names the provider");
                 Check(single.Body == "Semanal 85% · Reinicio lun 30/12 23:59\nMensual 82%", "Each window goes on its own line");
                 var several = UsageAlertText.Build([
-                    new("claude", "Claude", [new(MetricWindow.Weekly, "91%", null)]),
-                    new("codex", "Codex", [new(MetricWindow.Session, "95%", null)])
+                    new("Claude", [new(MetricWindow.Weekly, "91%", null)]),
+                    new("Codex", [new(MetricWindow.Session, "95%", null)])
                 ]);
                 Check(several.Title == "Cerca del límite de uso", "Several providers share a generic title");
                 Check(several.Body == "Claude · Semanal 91%\nCodex · Sesión 95%", "Each line names its provider");

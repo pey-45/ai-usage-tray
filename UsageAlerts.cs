@@ -3,7 +3,7 @@ using System.Globalization;
 namespace UsageTray;
 
 internal sealed record UsageAlertDetail(string Window, string PercentText, DateTimeOffset? ResetAt);
-internal sealed record UsageAlertNotice(string ProviderId, string ProviderName, IReadOnlyList<UsageAlertDetail> Details);
+internal sealed record UsageAlertNotice(string ProviderName, IReadOnlyList<UsageAlertDetail> Details);
 
 internal static class AlertRuleCatalog
 {
@@ -52,7 +52,7 @@ internal static class AlertRuleCatalog
         return result;
     }
 
-    internal static string? NormalizeWindow(string providerId, string? value)
+    private static string? NormalizeWindow(string providerId, string? value)
     {
         const string geminiPrefix = "Gemini · ";
         if (providerId == "gemini" && value?.StartsWith(geminiPrefix, StringComparison.Ordinal) == true)
@@ -76,13 +76,12 @@ internal sealed class UsageAlertTracker
     public IReadOnlyList<UsageAlertNotice> Check(IEnumerable<ProviderState> providers,
         IReadOnlyList<AlertRule> rules, DateTimeOffset now)
     {
-        var normalized = AlertRuleCatalog.Normalize(rules);
         var notices = new List<UsageAlertNotice>();
         foreach (var provider in providers)
         {
             if (!provider.Preference.AlertsEnabled || provider.Reading.Error is not null || provider.Reading.IsDemo)
                 continue;
-            var providerRules = normalized.Where(rule => rule.ProviderId == provider.Definition.Id).ToArray();
+            var providerRules = rules.Where(rule => rule.ProviderId == provider.Definition.Id).ToArray();
             if (providerRules.Length == 0) continue;
             var details = new List<UsageAlertDetail>();
             foreach (var metric in provider.Reading.Metrics)
@@ -100,7 +99,7 @@ internal sealed class UsageAlertTracker
                 details.Add(new(window, metric.Text, metric.ResetAt));
             }
             if (details.Count > 0)
-                notices.Add(new(provider.Definition.Id, provider.Definition.Name, details));
+                notices.Add(new(provider.Definition.Name, details));
         }
         return notices;
     }
@@ -125,13 +124,14 @@ internal static class UsageAlertText
         DateTimeOffset? now = null)
     {
         if (notices.Count == 1)
-            return (Texts.AlertsSingleTitle(notices[0].ProviderName), DetailLines(notices[0].Details, now));
+            return (Texts.AlertsSingleTitle(notices[0].ProviderName),
+                string.Join("\n", DetailLines(notices[0].Details, now)));
         return (Texts.AlertsSeveralTitle, string.Join("\n", notices.SelectMany(notice =>
-            DetailLines(notice.Details, now).Split('\n').Select(detail => $"{notice.ProviderName} · {detail}"))));
+            DetailLines(notice.Details, now).Select(detail => $"{notice.ProviderName} · {detail}"))));
     }
 
-    private static string DetailLines(IReadOnlyList<UsageAlertDetail> details, DateTimeOffset? now) =>
-        string.Join("\n", details.Select(detail => detail.ResetAt is { } reset
+    private static IEnumerable<string> DetailLines(IReadOnlyList<UsageAlertDetail> details, DateTimeOffset? now) =>
+        details.Select(detail => detail.ResetAt is { } reset
             ? $"{Texts.Window(detail.Window)} {detail.PercentText} · {Texts.FormatReset(reset, now)}"
-            : $"{Texts.Window(detail.Window)} {detail.PercentText}"));
+            : $"{Texts.Window(detail.Window)} {detail.PercentText}");
 }

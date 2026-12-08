@@ -35,8 +35,9 @@ internal sealed class ConfigurationForm : Form
         )
     {
         _providers = providers;
-        _alertRules = AlertRuleCatalog.WithDefaults(alertRules ?? [],
-            providers.Select(provider => provider.Preference));
+        _alertRules = alertRules is null
+            ? AlertRuleCatalog.Defaults(providers.Select(provider => provider.Preference))
+            : [.. alertRules];
 #if DEBUG
         _previewAlert = previewAlert;
 #endif

@@ -63,7 +63,6 @@ internal static class MetricWindow
 
 internal static class SourceKey
 {
-    public const string Provider = "provider";
     public const string Claude = "claude";
     public const string ClaudeCode = "claude-code";
     public const string Codex = "codex";
@@ -71,7 +70,6 @@ internal static class SourceKey
     public const string Antigravity = "antigravity";
     public const string OpenCodeWindows = "opencode-windows";
     public const string OpenCodeWsl = "opencode-wsl";
-    public const string OpenCodeGo = "opencode-go";
 }
 
 internal static class ErrorCode
@@ -88,7 +86,6 @@ internal static class ErrorCode
     public const string OpenCodeNotInstalledWsl = "opencode-not-installed-wsl";
     public const string OpenCodeNotInstalled = "opencode-not-installed";
     public const string OpenCodeNoLimits = "opencode-no-limits";
-    public const string UnknownProvider = "unknown-provider";
     public const string SessionExpired = "session-expired";
     public const string SessionNotStarted = "session-not-started";
     public const string NoPermissionRead = "no-permission-read";
@@ -106,7 +103,6 @@ internal static class ErrorCode
     public const string ProcessError = "process-error";
     public const string UnsupportedUsage = "unsupported-usage";
     public const string CheckFailed = "check-failed";
-    public const string Unknown = "unknown";
 }
 
 // Error propio con clave e identidad estables: el texto se compone al mostrarlo, nunca al leerlo.
@@ -124,9 +120,7 @@ internal static class Texts
     private static string F(string spanish, string english, params object?[] arguments) =>
         string.Format(Localization.Culture, L(spanish, english), arguments);
 
-    public const string AppName = "AI Usage Tray";
-
-    public static string Demo => L("(demo)", "(demo)");
+    public static string Demo => "(demo)";
     public static string Connected => L("Conectado", "Connected");
     public static string NotConnected => L("No conectado", "Not connected");
     public static string QueryInProgress => L("Consulta en curso", "Query in progress");
@@ -169,15 +163,15 @@ internal static class Texts
     public static string StartupSettingsFailed => L(
         "No se pudo abrir la configuración de inicio de Windows.",
         "Could not open Windows startup settings.");
-    public static string CheckFailed => L("No se pudo comprobar la conexión", "Could not check the connection");
+    private static string CheckFailed => L("No se pudo comprobar la conexión", "Could not check the connection");
     public static string Checking => L("Comprobando…", "Checking…");
     public static string PanelAccessibleName => L("Panel de uso de IA", "AI usage panel");
     public static string Refresh => L("Actualizar", "Refresh");
     public static string Refreshing => L("Actualizando…", "Refreshing…");
     public static string PanelSettings => L("Configuración…", "Settings…");
     public static string WaitingFirstQuery => L("Esperando la primera consulta…", "Waiting for the first query…");
-    public static string Reset => L("Reinicio", "Resets");
-    public static string Tomorrow => L("mañana", "tomorrow");
+    private static string Reset => L("Reinicio", "Resets");
+    private static string Tomorrow => L("mañana", "tomorrow");
     public static string AlertsSingleTitle(string provider) =>
         F("{0}: cerca del límite", "{0}: near the limit", provider);
     public static string AlertsSeveralTitle => L("Cerca del límite de uso", "Near the usage limit");
@@ -213,9 +207,8 @@ internal static class Texts
         _ => Window(labelKey)
     };
 
-    public static string Source(string? key) => key switch
+    private static string Source(string? key) => key switch
     {
-        SourceKey.Provider => L("el proveedor", "the provider"),
         SourceKey.Claude => "Claude",
         SourceKey.ClaudeCode => "Claude Code",
         SourceKey.Codex => "Codex",
@@ -223,12 +216,11 @@ internal static class Texts
         SourceKey.Antigravity => "Antigravity",
         SourceKey.OpenCodeWindows => L("OpenCode en Windows", "OpenCode on Windows"),
         SourceKey.OpenCodeWsl => L("OpenCode en WSL", "OpenCode on WSL"),
-        SourceKey.OpenCodeGo => "OpenCode Go",
         null => L("el proveedor", "the provider"),
         _ => key
     };
 
-    public static string FormatReset(DateTimeOffset resetAt, DateTimeOffset? now = null)
+    public static string FormatReset(DateTimeOffset resetAt, DateTimeOffset? now)
     {
         var target = resetAt.ToLocalTime();
         var today = (now ?? DateTimeOffset.Now).ToLocalTime().Date;
@@ -241,7 +233,7 @@ internal static class Texts
         return $"{Reset} {day} {FormatDate(target.DateTime, today.Year)} {time}";
     }
 
-    public static string Limited(string source, DateTimeOffset retryAt, DateTimeOffset? now = null)
+    private static string Limited(string source, DateTimeOffset retryAt, DateTimeOffset? now = null)
     {
         var target = retryAt.ToLocalTime();
         var today = (now ?? DateTimeOffset.Now).ToLocalTime().Date;
@@ -288,7 +280,6 @@ internal static class Texts
         ErrorCode.OpenCodeNotInstalled => L("OpenCode no está instalado en Windows ni en WSL",
             "OpenCode is not installed in Windows or WSL"),
         ErrorCode.OpenCodeNoLimits => L("OpenCode Go no devolvió límites", "OpenCode Go did not return limits"),
-        ErrorCode.UnknownProvider => L("Proveedor desconocido", "Unknown provider"),
         ErrorCode.SessionExpired => L("Sesión de Claude Code caducada", "Claude Code session expired"),
         ErrorCode.SessionNotStarted => F("Sesión de {0} no iniciada", "{0} session not started",
             Source(error.Source)),
