@@ -51,6 +51,21 @@ internal sealed class TrayApp : ApplicationContext
         ReadingCache.Restore(_providers, DateTimeOffset.Now);
         _widget = CreateWidget();
         _panel = new ProviderPanel(() => RefreshAllAsync(), OpenConfiguration, _darkMode);
+        BuildMenu();
+        HookNotifications();
+
+        _widgetTimer.Tick += (_, _) =>
+        {
+            if (_widget.IsDisposed && !_closing)
+                _widget = CreateWidget();
+            _widget.UpdatePosition();
+        };
+        _refreshTimer.Tick += async (_, _) => await RefreshAllAsync(manual: false);
+        Application.Idle += Start;
+    }
+
+    private void BuildMenu()
+    {
         _refreshItem.Click += async (_, _) => await RefreshAllAsync();
         _menu.Items.Add(_refreshItem);
         // Leave the menu's input loop before showing a dialog with native popups.
@@ -59,6 +74,10 @@ internal sealed class TrayApp : ApplicationContext
         _menu.Items.Add(new ToolStripSeparator());
         _exitItem.Click += (_, _) => ExitThread();
         _menu.Items.Add(_exitItem);
+    }
+
+    private void HookNotifications()
+    {
         _notification.ContextMenuStrip = _menu;
         _notification.MouseClick += (_, args) =>
         {
@@ -76,15 +95,6 @@ internal sealed class TrayApp : ApplicationContext
             }
             catch (InvalidOperationException) { }
         });
-
-        _widgetTimer.Tick += (_, _) =>
-        {
-            if (_widget.IsDisposed && !_closing)
-                _widget = CreateWidget();
-            _widget.UpdatePosition();
-        };
-        _refreshTimer.Tick += async (_, _) => await RefreshAllAsync(manual: false);
-        Application.Idle += Start;
     }
 
     private UsageWidget CreateWidget()
@@ -180,23 +190,7 @@ internal sealed class TrayApp : ApplicationContext
             showUsage = form.OpenUsageRequested;
 #endif
             if (result == DialogResult.OK && saved is not null)
-            {
-                _darkMode = saved.DarkMode;
-                _panel.SetTheme(_darkMode);
-                _widgetLayout = saved.Layout;
-                _alertRules = saved.EffectiveAlertRules;
-                ApplyLanguage(saved.Language);
-                var previous = _providers;
-                _providers = saved.Providers.Select(preference => {
-                    var old = previous.First(p => p.Definition.Id == preference.Id);
-                    // Keep in-flight results and rate-limit blocks.
-                    old.Preference.Enabled = preference.Enabled;
-                    old.Preference.AlertsEnabled = preference.AlertsEnabled;
-                    return old;
-                }).ToList();
-                UpdateDisplay();
-                _ = RefreshAllAsync();
-            }
+                ApplySavedPreferences(saved);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         { MessageBox.Show(Texts.StartupSettingsFailed, RunValue); }
@@ -210,6 +204,25 @@ internal sealed class TrayApp : ApplicationContext
 #if DEBUG
         if (showUsage && !_closing) TogglePanel();
 #endif
+    }
+
+    private void ApplySavedPreferences(TrayPreferences saved)
+    {
+        _darkMode = saved.DarkMode;
+        _panel.SetTheme(_darkMode);
+        _widgetLayout = saved.Layout;
+        _alertRules = saved.EffectiveAlertRules;
+        ApplyLanguage(saved.Language);
+        var previous = _providers;
+        _providers = saved.Providers.Select(preference => {
+            var old = previous.First(p => p.Definition.Id == preference.Id);
+            // Keep in-flight results and rate-limit blocks.
+            old.Preference.Enabled = preference.Enabled;
+            old.Preference.AlertsEnabled = preference.AlertsEnabled;
+            return old;
+        }).ToList();
+        UpdateDisplay();
+        _ = RefreshAllAsync();
     }
 
     private static void SaveConfiguration(TrayPreferences preferences, bool previousStartup, bool startup)

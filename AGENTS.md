@@ -27,9 +27,11 @@ Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de 
 - `src/UI/Widget/WidgetPainter.cs`: dibujo del contenido del widget (fondo/resaltado, logos, cifras y etiquetas).
 - `src/UI/Widget/LayeredWindow.cs`: presenta el dibujo en la ventana por capas mediante un DIB (Win32/GDI).
 - `src/UI/Panel/ProviderPanel.cs`: panel emergente estilo flyout de Windows 11, creado una sola vez y dibujado en un
-  único control (tarjetas, porcentajes, reinicios, errores, barras, pie, desplazamiento y animación).
+  único control (tarjetas, porcentajes, reinicios, errores, barras, pie, desplazamiento y animación). Se reparte en
+  `ProviderPanel.Layout.cs` (contenido, medidas y pie) y `ProviderPanel.Paint.cs` (dibujo y animación del pie).
 - `src/UI/Settings/ConfigurationForm.cs`: proveedores (activar, ordenar, comprobar conexión, avisos por límite), tema,
   distribución del widget e inicio con Windows.
+- `src/UI/Settings/AlertLimitsEditor.cs`: `AlertLimitsEditor`, editor de avisos por límite del proveedor seleccionado.
 - `src/Model/UsageModels.cs`: `ProviderDefinition`, `UsageMetric` (con `Percentage`), `ProviderReading`,
   `MetricWindow`, `SourceKey`, `ErrorCode` y `ProviderError`.
 - `src/Model/ProviderState.cs`: `ProviderState` y `ProviderQueries` (evita consultas simultáneas, respeta `RetryAt`).

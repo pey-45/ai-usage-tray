@@ -9,14 +9,8 @@ internal sealed class ConfigurationForm : Form
     private readonly LinkLabel _test = new() { AutoSize = true, Enabled = false, Margin = new Padding(0) };
     private readonly TabPage _providersTab = new() { AutoScroll = true };
     private readonly TableLayoutPanel _providerLayout = CreateProviderLayout();
-    private readonly GroupBox _alertLimits = new() { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
-        Dock = DockStyle.Top, Padding = new Padding(10, 8, 10, 10), Margin = new Padding(0, 8, 0, 0), Visible = false };
-    private readonly CheckBox _receiveAlerts = new() { AutoSize = true };
-    private readonly TableLayoutPanel _alertRowsLayout = new() { AutoSize = true,
-        AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 3,
-        Margin = new Padding(20, 0, 0, 0) };
     private readonly List<AlertRule> _alertRules;
-    private readonly List<LimitRow> _alertRows = [];
+    private readonly AlertLimitsEditor _alertLimits;
     private ListViewItem? _editingItem;
     private bool _testing;
 #if DEBUG
@@ -38,17 +32,12 @@ internal sealed class ConfigurationForm : Form
         _alertRules = alertRules is null
             ? AlertRuleCatalog.Defaults(providers.Select(provider => provider.Preference))
             : [.. alertRules];
+        _alertLimits = new AlertLimitsEditor(_alertRules);
 #if DEBUG
         _previewAlert = previewAlert;
 #endif
         SuspendLayout();
         Text = Texts.SettingsTitle;
-        _providersTab.Text = Texts.ProvidersTab;
-        _test.Text = Texts.CheckConnection;
-        _receiveAlerts.Text = Texts.ReceiveAlerts;
-#if DEBUG
-        _testAlert.Text = Texts.TestAlert;
-#endif
         AutoScaleDimensions = new SizeF(96f, 96f);
         AutoScaleMode = AutoScaleMode.Dpi;
         Font = new Font("Segoe UI", 9f);
@@ -64,40 +53,20 @@ internal sealed class ConfigurationForm : Form
         Controls.Add(shell);
         var tabs = new TabControl { Dock = DockStyle.Fill, AccessibleName = Texts.SettingsSections };
         shell.Controls.Add(tabs, 0, 0);
+        BuildProvidersTab(tabs);
+        var (theme, distribution, languageSelector, startup) =
+            BuildGeneralTabs(tabs, darkMode, widgetLayout, language, startWithWindows);
+        BuildButtons(shell, theme, distribution, languageSelector, startup, savePreferences);
+        _list.SelectedIndexChanged += (_, _) => SelectProvider();
+        _test.LinkClicked += async (_, _) => await TestAsync();
+        ResumeLayout(false);
+    }
+
+    private void BuildProvidersTab(TabControl tabs)
+    {
+        _providersTab.Text = Texts.ProvidersTab;
+        _test.Text = Texts.CheckConnection;
         tabs.TabPages.Add(_providersTab);
-        var appearance = AddPage(Texts.AppearanceTab);
-        var theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = Texts.Theme, Width = 250 };
-        theme.Items.AddRange([Texts.WindowsDefault, Texts.Light, Texts.Dark]);
-        theme.SelectedIndex = darkMode switch { true => 2, false => 1, null => 0 };
-        appearance.Controls.Add(new Label { Text = Texts.Theme, AutoSize = true });
-        appearance.Controls.Add(theme);
-        var distribution = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-            AccessibleName = Texts.WidgetLayout, Width = 250 };
-        distribution.Items.AddRange([Texts.OneRow, Texts.TwoRows]);
-        distribution.SelectedIndex = widgetLayout == WidgetLayout.TwoRows ? 1 : 0;
-        appearance.Controls.Add(new Label { Text = Texts.WidgetLayout, AutoSize = true, Margin = new Padding(3, 12, 3, 0) });
-        appearance.Controls.Add(distribution);
-        var other = AddPage(Texts.OtherOptionsTab);
-        var languageSelector = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
-            AccessibleName = Texts.Language, Width = 250 };
-        languageSelector.Items.AddRange(["Español", "English"]);
-        languageSelector.SelectedIndex = (language ?? Localization.Language) == AppLanguage.Spanish ? 0 : 1;
-        other.Controls.Add(new Label { Text = Texts.Language, AutoSize = true });
-        other.Controls.Add(languageSelector);
-        var startup = new CheckBox { Text = Texts.StartWithWindows, AutoSize = true, Checked = startWithWindows,
-            Margin = new Padding(3, 12, 3, 0) };
-        other.Controls.Add(startup);
-
-        FlowLayoutPanel AddPage(string title)
-        {
-            var page = new TabPage(title);
-            var content = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), AutoScroll = true,
-                FlowDirection = FlowDirection.TopDown, WrapContents = false };
-            page.Controls.Add(content);
-            tabs.TabPages.Add(page);
-            return content;
-        }
-
         var layout = _providerLayout;
         _providersTab.Controls.Add(layout);
         layout.Controls.Add(new Label { Text = Texts.ProvidersHelp,
@@ -107,7 +76,7 @@ internal sealed class ConfigurationForm : Form
         _list.Columns.Add(Texts.AlertsColumn);
         _list.ClientSizeChanged += (_, _) => FitProviderColumns();
         layout.Controls.Add(_list);
-        foreach (var state in providers)
+        foreach (var state in _providers)
         {
             var preference = new ProviderPreference { Id = state.Preference.Id, Enabled = state.Preference.Enabled,
                 AlertsEnabled = state.Preference.AlertsEnabled };
@@ -130,7 +99,74 @@ internal sealed class ConfigurationForm : Form
         check.Controls.Add(_test);
         check.Controls.Add(_status);
         layout.Controls.Add(check);
-        BuildAlertEditor();
+        layout.Controls.Add(_alertLimits);
+#if DEBUG
+        layout.Controls.Add(_testAlert);
+        _testAlert.Text = Texts.TestAlert;
+        _testAlert.Click += (_, _) =>
+        {
+            if (_editingItem?.Tag is not ProviderPreference { AlertsEnabled: true } preference) return;
+            _alertLimits.Commit();
+            var provider = GetProvider(preference.Id);
+            var rules = _alertRules.Where(rule => rule.ProviderId == preference.Id && rule.Enabled).ToArray();
+            if (rules.Length > 0) _previewAlert?.Invoke(provider, rules, () =>
+            {
+                OpenUsageRequested = true;
+                BeginInvoke(Close);
+            });
+        };
+#endif
+        _alertLimits.Changed += () =>
+        {
+            if (_editingItem is { } item) UpdateAlertSummary(item);
+#if DEBUG
+            _testAlert.Enabled = _previewAlert is not null
+                && _editingItem?.Tag is ProviderPreference { AlertsEnabled: true } && _alertLimits.HasEnabledRows;
+#endif
+        };
+    }
+
+    private static (ComboBox Theme, ComboBox Distribution, ComboBox Language, CheckBox Startup) BuildGeneralTabs(
+        TabControl tabs, bool? darkMode, WidgetLayout widgetLayout, AppLanguage? language, bool startWithWindows)
+    {
+        var appearance = AddPage(tabs, Texts.AppearanceTab);
+        var theme = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = Texts.Theme, Width = 250 };
+        theme.Items.AddRange([Texts.WindowsDefault, Texts.Light, Texts.Dark]);
+        theme.SelectedIndex = darkMode switch { true => 2, false => 1, null => 0 };
+        appearance.Controls.Add(new Label { Text = Texts.Theme, AutoSize = true });
+        appearance.Controls.Add(theme);
+        var distribution = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            AccessibleName = Texts.WidgetLayout, Width = 250 };
+        distribution.Items.AddRange([Texts.OneRow, Texts.TwoRows]);
+        distribution.SelectedIndex = widgetLayout == WidgetLayout.TwoRows ? 1 : 0;
+        appearance.Controls.Add(new Label { Text = Texts.WidgetLayout, AutoSize = true, Margin = new Padding(3, 12, 3, 0) });
+        appearance.Controls.Add(distribution);
+        var other = AddPage(tabs, Texts.OtherOptionsTab);
+        var languageSelector = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList,
+            AccessibleName = Texts.Language, Width = 250 };
+        languageSelector.Items.AddRange(["Español", "English"]);
+        languageSelector.SelectedIndex = (language ?? Localization.Language) == AppLanguage.Spanish ? 0 : 1;
+        other.Controls.Add(new Label { Text = Texts.Language, AutoSize = true });
+        other.Controls.Add(languageSelector);
+        var startup = new CheckBox { Text = Texts.StartWithWindows, AutoSize = true, Checked = startWithWindows,
+            Margin = new Padding(3, 12, 3, 0) };
+        other.Controls.Add(startup);
+        return (theme, distribution, languageSelector, startup);
+    }
+
+    private static FlowLayoutPanel AddPage(TabControl tabs, string title)
+    {
+        var page = new TabPage(title);
+        var content = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(12), AutoScroll = true,
+            FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        page.Controls.Add(content);
+        tabs.TabPages.Add(page);
+        return content;
+    }
+
+    private void BuildButtons(TableLayoutPanel shell, ComboBox theme, ComboBox distribution,
+        ComboBox languageSelector, CheckBox startup, Action<TrayPreferences, bool> savePreferences)
+    {
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft };
         var cancel = new Button { Text = Texts.Cancel, DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 1 };
         var save = new Button { Text = Texts.Save, AutoSize = true, TabIndex = 0 };
@@ -139,13 +175,11 @@ internal sealed class ConfigurationForm : Form
         shell.Controls.Add(actions, 0, 1);
         CancelButton = cancel;
         AcceptButton = save;
-        _list.SelectedIndexChanged += (_, _) => SelectProvider();
-        _test.LinkClicked += async (_, _) => await TestAsync();
         save.Click += (_, _) =>
         {
             try
             {
-                CommitAlertRows();
+                _alertLimits.Commit();
                 var preferences = _list.Items.Cast<ListViewItem>().Select(item => {
                     var p = (ProviderPreference)item.Tag!; p.Enabled = item.Checked; return p;
                 }).ToList();
@@ -160,7 +194,6 @@ internal sealed class ConfigurationForm : Form
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             { MessageBox.Show(this, Texts.SaveFailed, Text); }
         };
-        ResumeLayout(false);
     }
 
     protected override void OnLoad(EventArgs e)
@@ -226,115 +259,17 @@ internal sealed class ConfigurationForm : Form
         if (_list.Columns[2].Width != alerts) _list.Columns[2].Width = alerts;
     }
 
-    private void BuildAlertEditor()
-    {
-        var editor = new TableLayoutPanel
-        {
-            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Dock = DockStyle.Top, ColumnCount = 1
-        };
-        editor.Controls.Add(_receiveAlerts);
-        _alertRowsLayout.ColumnStyles.Add(new(SizeType.AutoSize));
-        _alertRowsLayout.ColumnStyles.Add(new(SizeType.AutoSize));
-        _alertRowsLayout.ColumnStyles.Add(new(SizeType.Percent, 100));
-        editor.Controls.Add(_alertRowsLayout);
-        _alertLimits.Controls.Add(editor);
-        _providerLayout.Controls.Add(_alertLimits);
-        _receiveAlerts.CheckedChanged += (_, _) =>
-        {
-            if (_editingItem?.Tag is not ProviderPreference preference || preference.AlertsEnabled == _receiveAlerts.Checked)
-                return;
-            preference.AlertsEnabled = _receiveAlerts.Checked;
-            CommitAlertRows();
-        };
-#if DEBUG
-        _providerLayout.Controls.Add(_testAlert);
-        _testAlert.Click += (_, _) =>
-        {
-            if (_editingItem?.Tag is not ProviderPreference { AlertsEnabled: true } preference) return;
-            CommitAlertRows();
-            var provider = GetProvider(preference.Id);
-            var rules = _alertRules.Where(rule => rule.ProviderId == preference.Id && rule.Enabled).ToArray();
-            if (rules.Length > 0) _previewAlert?.Invoke(provider, rules, () =>
-            {
-                OpenUsageRequested = true;
-                BeginInvoke(Close);
-            });
-        };
-#endif
-    }
-
     private ProviderState GetProvider(string id) => _providers.Single(provider => provider.Definition.Id == id);
 
     private void SelectProvider()
     {
-        CommitAlertRows();
+        _alertLimits.Commit();
         _editingItem = _list.SelectedItems.Count == 0 ? null : _list.SelectedItems[0];
         var preference = (ProviderPreference?)_editingItem?.Tag;
         var definition = preference is null ? null : GetProvider(preference.Id).Definition;
         _status.Text = "";
         _test.Enabled = preference is not null && !_testing;
-        _alertLimits.Visible = preference is not null;
-
-        _alertRowsLayout.SuspendLayout();
-        _alertRows.Clear();
-        foreach (var control in _alertRowsLayout.Controls.Cast<Control>().ToArray())
-            control.Dispose();
-        _alertRowsLayout.RowCount = 0;
-        if (preference is not null && definition is not null)
-        {
-            _alertLimits.Text = Texts.AlertsFor(definition.Name);
-            _receiveAlerts.Checked = preference.AlertsEnabled;
-            foreach (var window in AlertRuleCatalog.AvailableWindows(preference.Id))
-            {
-                var rule = _alertRules.Find(rule => rule.ProviderId == preference.Id && rule.Window == window);
-                string label = Texts.Window(window);
-                var enabled = new CheckBox { Text = label, Checked = rule?.Enabled == true, AutoSize = true,
-                    Margin = new Padding(0, 5, 14, 0) };
-                var percent = new NumericUpDown
-                {
-                    Minimum = 1, Maximum = 100, Value = rule?.Percent ?? AlertRuleCatalog.DefaultPercent,
-                    Enabled = enabled.Checked, Width = 64, TextAlign = HorizontalAlignment.Right,
-                    AccessibleName = Texts.ThresholdFor(label)
-                };
-                enabled.CheckedChanged += (_, _) =>
-                {
-                    percent.Enabled = enabled.Checked;
-                    CommitAlertRows();
-                };
-                percent.ValueChanged += (_, _) => CommitAlertRows();
-                int row = _alertRowsLayout.RowCount++;
-                _alertRowsLayout.Controls.Add(enabled, 0, row);
-                _alertRowsLayout.Controls.Add(percent, 1, row);
-                _alertRowsLayout.Controls.Add(new Label { Text = "%", AutoSize = true, Margin = new Padding(6, 6, 0, 0) }, 2, row);
-                _alertRows.Add(new(window, enabled, percent));
-            }
-        }
-        _alertRowsLayout.ResumeLayout(true);
-        UpdateAlertEditor();
-    }
-
-    private void UpdateAlertEditor()
-    {
-        bool receiving = _editingItem?.Tag is ProviderPreference { AlertsEnabled: true };
-        _alertRowsLayout.Enabled = receiving;
-#if DEBUG
-        _testAlert.Enabled = _previewAlert is not null && receiving && _alertRows.Any(row => row.Enabled.Checked);
-#endif
-    }
-
-    private void CommitAlertRows()
-    {
-        if (_editingItem is not { } item) return;
-        string id = ((ProviderPreference)item.Tag!).Id;
-        foreach (var row in _alertRows)
-        {
-            var rule = new AlertRule(id, row.Window, row.Enabled.Checked, (int)row.Percent.Value);
-            int existing = _alertRules.FindIndex(candidate => candidate.ProviderId == id && candidate.Window == row.Window);
-            if (existing >= 0) _alertRules[existing] = rule;
-            else _alertRules.Add(rule);
-        }
-        UpdateAlertSummary(item);
-        UpdateAlertEditor();
+        _alertLimits.ShowProvider(preference, definition?.Name);
     }
 
     private void UpdateAlertSummary(ListViewItem item)
@@ -409,6 +344,4 @@ internal sealed class ConfigurationForm : Form
         if (_editingItem == item)
             _status.Text = reading.Error is { } error ? Texts.NotConnectedWith(error.Message) : Texts.Connected;
     }
-
-    private sealed record LimitRow(string Window, CheckBox Enabled, NumericUpDown Percent);
 }
