@@ -18,6 +18,8 @@ internal sealed class WidgetGeometry : IDisposable
         BlockTagWidths = blockTagWidths;
     }
 
+    private static readonly string[] DefaultWindows = [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly];
+
     public int Dpi { get; }
     public int Height { get; }
     public int RowsPerBlock { get; }
@@ -58,15 +60,8 @@ internal sealed class WidgetGeometry : IDisposable
             for (int i = 0; i < colCount; i++)
             {
                 float maxWidth = minColumnWidth;
-                string defaultTag = i switch
-                {
-                    0 => Texts.WindowTag(MetricWindow.Session),
-                    1 => Texts.WindowTag(MetricWindow.Weekly),
-                    2 => Texts.WindowTag(MetricWindow.Monthly),
-                    _ => ""
-                };
-                float maxTagWidth = defaultTag.Length > 0
-                    ? graphics.MeasureString(defaultTag, tagFont, PointF.Empty, format).Width : 0;
+                // Cada columna reserva el ancho de su etiqueta habitual (a lo sumo hay tres columnas).
+                float maxTagWidth = graphics.MeasureString(Texts.WindowTag(DefaultWindows[i]), tagFont, PointF.Empty, format).Width;
                 for (int p = first; p < end; p++)
                 {
                     var provider = providers[p];

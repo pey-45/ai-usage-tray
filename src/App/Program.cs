@@ -6,14 +6,22 @@ internal static class Program
     private static void Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        Run(args, () => new TrayApp(), Application.Run);
+    }
+
+    // Atiende los argumentos especiales y, si es la primera instancia, crea y ejecuta la bandeja.
+    // Devuelve true si llegó a ejecutarla.
+    internal static bool Run(string[] args, Func<ApplicationContext> create, Action<ApplicationContext> run,
+        string mutexName = "UsageTray", string? settingsPath = null)
+    {
         if (args.Contains("--unregister-notifications"))
         {
             UsageNotifier.Unregister();
-            return;
+            return false;
         }
         if (args.Contains("--demo-alert"))
         {
-            Localization.SetLanguage(SettingsStore.LoadLanguageOrDefault());
+            Localization.SetLanguage(SettingsStore.LoadLanguageOrDefault(settingsPath));
             var now = DateTimeOffset.Now;
             UsageNotifier.Show([
                 new("OpenCode Go", [
@@ -21,14 +29,15 @@ internal static class Program
                     new UsageAlertDetail(MetricWindow.Monthly, "82%", now.AddDays(12))
                 ])
             ]);
-            return;
+            return false;
         }
 
-        using var instance = new Mutex(false, "UsageTray", out bool firstInstance);
+        using var instance = new Mutex(false, mutexName, out bool firstInstance);
         if (!firstInstance)
-            return;
+            return false;
 
-        using var tray = new TrayApp();
-        Application.Run(tray);
+        using var tray = create();
+        run(tray);
+        return true;
     }
 }

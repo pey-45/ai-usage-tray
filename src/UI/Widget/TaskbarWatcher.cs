@@ -16,12 +16,16 @@ internal static partial class TaskbarWatcher
     private const uint DwmwaCloaked = 14;
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
-    internal static TaskbarInfo Read(Screen screen)
+    // Identificador del proceso propio; las pruebas lo cambian para tratar sus ventanas como ajenas.
+    internal static int CurrentProcessId = Environment.ProcessId;
+
+    internal static TaskbarInfo Read(Screen screen) => Read(screen.Bounds, FindWindow("Shell_TrayWnd", null));
+
+    internal static TaskbarInfo Read(Rectangle screen, nint tray)
     {
-        nint tray = FindWindow("Shell_TrayWnd", null);
         var bounds = new WindowRect();
         bool exists = tray != 0 && GetWindowRect(tray, out bounds);
-        bool hidden = exists && bounds.Top >= screen.Bounds.Bottom - 2;
+        bool hidden = exists && bounds.Top >= screen.Bottom - 2;
         return new TaskbarInfo(tray, bounds, exists, hidden);
     }
 
@@ -51,14 +55,14 @@ internal static partial class TaskbarWatcher
             || !CoversScreen(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom, screen))
             return false;
 
-        uint pid = GetWindowThreadProcessId(window, out uint windowPid) == 0 ? 0 : windowPid;
-        if (pid == Environment.ProcessId
+        GetWindowThreadProcessId(window, out uint pid);
+        if (pid == CurrentProcessId
             || (DwmGetWindowAttribute(window, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
             return false;
 
         Span<ushort> name = stackalloc ushort[256];
         int length = GetClassNameW(window, ref MemoryMarshal.GetReference(name), name.Length);
-        string className = length <= 0 ? "" : new string(MemoryMarshal.Cast<ushort, char>(name)[..length]);
+        string className = new(MemoryMarshal.Cast<ushort, char>(name)[..Math.Max(length, 0)]);
 
         string? processName = GetProcessName(pid);
         if (!IsFullscreenCandidate(className, processName))
@@ -103,7 +107,7 @@ internal static partial class TaskbarWatcher
         return !ShellProcesses.Contains(processName);
     }
 
-    private static string? GetProcessName(uint pid)
+    internal static string? GetProcessName(uint pid)
     {
         if (pid == 0)
             return null;
@@ -151,9 +155,9 @@ internal static partial class TaskbarWatcher
     private static nint SetOwnerWindow(nint window, nint owner) =>
         SetWindowLongPtrW(window, GwlpHwndParent, owner);
 
-    internal static bool IsDarkTaskbarTheme()
+    internal static bool IsDarkTaskbarTheme(string themeKey = ThemeKey)
     {
-        using var theme = Registry.CurrentUser.OpenSubKey(ThemeKey);
+        using var theme = Registry.CurrentUser.OpenSubKey(themeKey);
         return (theme?.GetValue("SystemUsesLightTheme") ?? theme?.GetValue("AppsUseLightTheme")) is 0;
     }
 

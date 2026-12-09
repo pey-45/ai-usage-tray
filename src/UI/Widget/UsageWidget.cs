@@ -13,6 +13,14 @@ internal sealed partial class UsageWidget : Form
     private const uint WinEventOutOfContext = 0;
     private const uint WinEventSkipOwnProcess = 2;
 
+    // Costuras de prueba: por defecto consultan el escritorio real (barra, ventana en primer plano, tema, animaciones).
+    internal static Func<Screen, TaskbarInfo> ReadTaskbar = TaskbarWatcher.Read;
+    internal static Func<TaskbarInfo, Rectangle, (nint Window, bool Immediate)> FindFullscreen =
+        (taskbar, screen) => TaskbarWatcher.FindFullscreenWindow(taskbar.Tray, GetForegroundWindow(), screen, taskbar.Hidden);
+    internal static Func<nint, Rectangle?> NotifyArea = FindNotifyArea;
+    internal static Func<bool> IsDarkTaskbar = () => TaskbarWatcher.IsDarkTaskbarTheme();
+    internal static Func<bool> Animations = ProviderPanel.SystemAnimations;
+
     private readonly Func<WidgetState> _state;
     private readonly HideDelay _hideDelay = new();
     private readonly Dictionary<string, Image> _logos = LoadLogos();
@@ -72,7 +80,7 @@ internal sealed partial class UsageWidget : Form
         else Render();
     }
 
-    private void OnWinEvent(nint hook, uint eventType, nint window, int objectId, int childId,
+    internal void OnWinEvent(nint hook, uint eventType, nint window, int objectId, int childId,
         uint threadId, uint eventTime)
     {
         var state = _state();
@@ -87,9 +95,8 @@ internal sealed partial class UsageWidget : Form
         if (providers.Length == 0) { Hide(); return; }
         nint handle = Handle;
         var screen = Screen.PrimaryScreen ?? Screen.FromPoint(Point.Empty);
-        var taskbar = TaskbarWatcher.Read(screen);
-        nint foreground = GetForegroundWindow();
-        var (fullscreenWindow, immediateHide) = TaskbarWatcher.FindFullscreenWindow(taskbar.Tray, foreground, screen.Bounds, taskbar.Hidden);
+        var taskbar = ReadTaskbar(screen);
+        var (fullscreenWindow, immediateHide) = FindFullscreen(taskbar, screen.Bounds);
         bool hide = _hideDelay.ShouldHide(taskbar.Hidden, fullscreenWindow, Environment.TickCount64) || immediateHide;
         if (hide)
         {
@@ -106,7 +113,7 @@ internal sealed partial class UsageWidget : Form
             return;
         }
 
-        bool taskbarIsDark = TaskbarWatcher.IsDarkTaskbarTheme();
+        bool taskbarIsDark = IsDarkTaskbar();
         bool dark = state.DarkMode ?? taskbarIsDark;
         bool needsBackground = dark != taskbarIsDark;
         int taskbarHeight = taskbar.Exists ? taskbar.Bounds.Bottom - taskbar.Bounds.Top : ScalePixel(48);
@@ -148,12 +155,19 @@ internal sealed partial class UsageWidget : Form
 
     private Rectangle PlaceWidget(TaskbarInfo taskbar, Screen screen, int width, int height)
     {
-        nint notify = taskbar.Exists ? FindWindowEx(taskbar.Tray, 0, "TrayNotifyWnd", null) : 0;
         int taskbarHeight = taskbar.Bounds.Bottom - taskbar.Bounds.Top;
-        var location = notify != 0 && GetWindowRect(notify, out var notification) && notification.Right > notification.Left
+        var location = NotifyArea(taskbar.Exists ? taskbar.Tray : 0) is { } notification
             ? new Point(notification.Left - width - ScalePixel(4), taskbar.Bounds.Top + (taskbarHeight - height) / 2)
             : new Point(screen.Bounds.Right - width, screen.WorkingArea.Bottom - height);
         return new Rectangle(location, new Size(width, height));
+    }
+
+    // Área de notificación de la barra, si existe y tiene tamaño.
+    private static Rectangle? FindNotifyArea(nint tray)
+    {
+        nint notify = tray != 0 ? FindWindowEx(tray, 0, "TrayNotifyWnd", null) : 0;
+        return notify != 0 && GetWindowRect(notify, out var area) && area.Right > area.Left
+            ? Rectangle.FromLTRB(area.Left, area.Top, area.Right, area.Bottom) : null;
     }
 
     protected override void OnMouseEnter(EventArgs e)
@@ -172,7 +186,7 @@ internal sealed partial class UsageWidget : Form
 
     private void AnimateHover()
     {
-        if (!ProviderPanel.SystemAnimations())
+        if (!Animations())
         {
             _hoverLevel = _hover ? 1 : 0;
             Render();

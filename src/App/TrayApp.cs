@@ -31,15 +31,32 @@ internal sealed class TrayApp : ApplicationContext
     private bool? _darkMode;
     private WidgetLayout _widgetLayout;
     private AppLanguage _language;
+    // Rutas, fuente de lecturas y clave de inicio: por defecto las reales; las pruebas usan otras.
+    private readonly string? _settingsPath;
+    private readonly string? _cachePath;
+    private readonly string _runKey;
+    private readonly Func<ProviderDefinition, Task<ProviderReading>> _source;
+    // Costuras de prueba para los diálogos modales (mensajes y configuración).
+    internal static Action<string> ShowMessage = text => MessageBox.Show(text, RunValue);
+    internal static Func<Form, DialogResult> ShowDialog = form => form.ShowDialog();
 
-    public TrayApp()
+    public TrayApp() : this(null)
     {
+    }
+
+    internal TrayApp(string? settingsPath, string? cachePath = null,
+        Func<ProviderDefinition, Task<ProviderReading>>? source = null, string runKey = RunKey)
+    {
+        _settingsPath = settingsPath;
+        _cachePath = cachePath;
+        _source = source ?? ProviderSources.ReadAsync;
+        _runKey = runKey;
         TrayPreferences preferences;
-        try { preferences = SettingsStore.Load(); }
+        try { preferences = SettingsStore.Load(_settingsPath); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             preferences = new(SettingsStore.Normalize([]), Language: Localization.Detect());
-            MessageBox.Show(Texts.LoadFailed, RunValue);
+            ShowMessage(Texts.LoadFailed);
         }
         _language = preferences.Language;
         Localization.SetLanguage(_language);
@@ -48,20 +65,30 @@ internal sealed class TrayApp : ApplicationContext
         _widgetLayout = preferences.Layout;
         _alertRules = preferences.EffectiveAlertRules;
         SetProviders(preferences.Providers);
-        ReadingCache.Restore(_providers, DateTimeOffset.Now);
+        ReadingCache.Restore(_providers, DateTimeOffset.Now, _cachePath);
         _widget = CreateWidget();
         _panel = new ProviderPanel(() => RefreshAllAsync(), OpenConfiguration, _darkMode);
         BuildMenu();
         HookNotifications();
 
-        _widgetTimer.Tick += (_, _) =>
-        {
-            if (_widget.IsDisposed && !_closing)
-                _widget = CreateWidget();
-            _widget.UpdatePosition();
-        };
+        _widgetTimer.Tick += OnWidgetTick;
         _refreshTimer.Tick += async (_, _) => await RefreshAllAsync(manual: false);
         Application.Idle += Start;
+    }
+
+    internal UsageWidget Widget => _widget;
+    internal ProviderPanel Panel => _panel;
+    internal ContextMenuStrip Menu => _menu;
+    internal NotifyIcon Notification => _notification;
+    internal bool Refreshing => _refreshing;
+    internal bool Configuring => _configuring;
+    internal IReadOnlyList<ProviderState> Providers => _providers;
+
+    internal void OnWidgetTick(object? sender, EventArgs args)
+    {
+        if (_widget.IsDisposed && !_closing)
+            _widget = CreateWidget();
+        _widget.UpdatePosition();
     }
 
     private void BuildMenu()
@@ -79,49 +106,59 @@ internal sealed class TrayApp : ApplicationContext
     private void HookNotifications()
     {
         _notification.ContextMenuStrip = _menu;
-        _notification.MouseClick += (_, args) =>
+        _notification.MouseClick += OnNotificationClick;
+        _notification.DoubleClick += OnNotificationDoubleClick;
+        UsageNotifier.OnActivated(OnToastActivated);
+    }
+
+    private void OnNotificationClick(object? sender, MouseEventArgs args)
+    {
+        if (args.Button == MouseButtons.Left) TogglePanel(fromClick: true);
+    }
+
+    private void OnNotificationDoubleClick(object? sender, EventArgs args) => OpenConfiguration();
+
+    private void OnToastActivated()
+    {
+        // Llega en otro hilo: el widget puede cerrarse o recrearse mientras tanto.
+        var widget = _widget;
+        try
         {
-            if (args.Button == MouseButtons.Left) TogglePanel(fromClick: true);
-        };
-        _notification.DoubleClick += (_, _) => OpenConfiguration();
-        UsageNotifier.OnActivated(() =>
-        {
-            // Llega en otro hilo: el widget puede cerrarse o recrearse mientras tanto.
-            var widget = _widget;
-            try
-            {
-                if (!_closing && !widget.IsDisposed && widget.IsHandleCreated)
-                    widget.BeginInvoke(OpenFromNotification);
-            }
-            catch (InvalidOperationException) { }
-        });
+            if (!_closing && !widget.IsDisposed && widget.IsHandleCreated)
+                widget.BeginInvoke(OpenFromNotification);
+        }
+        catch (InvalidOperationException) { }
     }
 
     private UsageWidget CreateWidget()
     {
         var widget = new UsageWidget(CurrentWidgetState);
-        widget.MouseClick += (_, args) =>
-        {
-            if (args.Button == MouseButtons.Left)
-                TogglePanel(fromClick: true);
-            else if (args.Button == MouseButtons.Right)
-                ShowContextMenu(args.Location);
-        };
-        widget.MouseDoubleClick += async (_, args) =>
-        {
-            if (args.Button == MouseButtons.Left)
-            {
-                _panel.Dismiss();
-                await RefreshAllAsync();
-            }
-        };
+        widget.MouseClick += OnWidgetClick;
+        widget.MouseDoubleClick += OnWidgetDoubleClick;
         return widget;
     }
 
-    private WidgetState CurrentWidgetState() =>
+    private void OnWidgetClick(object? sender, MouseEventArgs args)
+    {
+        if (args.Button == MouseButtons.Left)
+            TogglePanel(fromClick: true);
+        else if (args.Button == MouseButtons.Right)
+            ShowContextMenu(args.Location);
+    }
+
+    private async void OnWidgetDoubleClick(object? sender, MouseEventArgs args)
+    {
+        if (args.Button == MouseButtons.Left)
+        {
+            _panel.Dismiss();
+            await RefreshAllAsync();
+        }
+    }
+
+    internal WidgetState CurrentWidgetState() =>
         new(VisibleProviders, _darkMode, _widgetLayout, _refreshing, _configuring, _closing);
 
-    private void ShowContextMenu(Point location)
+    internal void ShowContextMenu(Point location)
     {
         _panel.Dismiss();
         // The widget normally leaves focus alone. A context menu needs a foreground owner
@@ -130,7 +167,7 @@ internal sealed class TrayApp : ApplicationContext
         _menu.Show(_widget, location);
     }
 
-    private async void Start(object? sender, EventArgs args)
+    internal async void Start(object? sender, EventArgs args)
     {
         Application.Idle -= Start;
         _widget.UpdatePosition();
@@ -153,7 +190,7 @@ internal sealed class TrayApp : ApplicationContext
         _exitItem.Text = Texts.Exit;
     }
 
-    private void ApplyLanguage(AppLanguage language)
+    internal void ApplyLanguage(AppLanguage language)
     {
         if (_language == language) return;
         _language = language;
@@ -164,7 +201,7 @@ internal sealed class TrayApp : ApplicationContext
         UpdateDisplay();
     }
 
-    private void OpenConfiguration()
+    internal void OpenConfiguration()
     {
         if (_configuring) return;
         _configuring = true;
@@ -174,7 +211,7 @@ internal sealed class TrayApp : ApplicationContext
         try
         {
             _panel.Dismiss();
-            using var runKey = Registry.CurrentUser.OpenSubKey(RunKey);
+            using var runKey = Registry.CurrentUser.OpenSubKey(_runKey);
             bool startWithWindows = runKey?.GetValue(RunValue) is not null;
             TrayPreferences? saved = null;
             using var form = new ConfigurationForm(_providers, _darkMode, _widgetLayout, startWithWindows, (preferences, start) => {
@@ -185,7 +222,7 @@ internal sealed class TrayApp : ApplicationContext
                 , PreviewAlert
 #endif
             );
-            var result = form.ShowDialog();
+            var result = ShowDialog(form);
 #if DEBUG
             showUsage = form.OpenUsageRequested;
 #endif
@@ -193,7 +230,7 @@ internal sealed class TrayApp : ApplicationContext
                 ApplySavedPreferences(saved);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        { MessageBox.Show(Texts.StartupSettingsFailed, RunValue); }
+        { ShowMessage(Texts.StartupSettingsFailed); }
         finally
         {
             _configuring = false;
@@ -206,7 +243,7 @@ internal sealed class TrayApp : ApplicationContext
 #endif
     }
 
-    private void ApplySavedPreferences(TrayPreferences saved)
+    internal void ApplySavedPreferences(TrayPreferences saved)
     {
         _darkMode = saved.DarkMode;
         _panel.SetTheme(_darkMode);
@@ -225,20 +262,20 @@ internal sealed class TrayApp : ApplicationContext
         _ = RefreshAllAsync();
     }
 
-    private static void SaveConfiguration(TrayPreferences preferences, bool previousStartup, bool startup)
+    internal void SaveConfiguration(TrayPreferences preferences, bool previousStartup, bool startup)
     {
         if (previousStartup == startup)
         {
-            SettingsStore.Save(preferences);
+            SettingsStore.Save(preferences, _settingsPath);
             return;
         }
 
-        using var key = Registry.CurrentUser.CreateSubKey(RunKey);
+        using var key = Registry.CurrentUser.CreateSubKey(_runKey);
         var oldValue = key.GetValue(RunValue, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
         var oldKind = oldValue is null ? RegistryValueKind.Unknown : key.GetValueKind(RunValue);
         if (startup) key.SetValue(RunValue, $"\"{Application.ExecutablePath}\"");
         else key.DeleteValue(RunValue, throwOnMissingValue: false);
-        try { SettingsStore.Save(preferences); }
+        try { SettingsStore.Save(preferences, _settingsPath); }
         catch
         {
             if (oldValue is null) key.DeleteValue(RunValue, throwOnMissingValue: false);
@@ -247,7 +284,7 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
-    private async Task RefreshAllAsync(bool manual = true)
+    internal async Task RefreshAllAsync(bool manual = true)
     {
         if (_closing) return;
         if (_refreshing) { _refreshAgain |= manual; return; }
@@ -263,14 +300,14 @@ internal sealed class TrayApp : ApplicationContext
             UpdateDisplay();
             await Task.WhenAll(due.Select(async provider => {
                 var startedAt = DateTimeOffset.Now;
-                var reading = await provider.Queries.ReadAsync(provider.Definition);
+                var reading = await provider.Queries.ReadAsync(provider.Definition, _source);
                 if (_closing) return;
                 provider.Reading = reading.Error is null ? reading : provider.Reading with { Error = reading.Error, RetryAt = reading.RetryAt };
                 if (reading.Error is null) provider.UpdatedAt = DateTimeOffset.Now;
                 provider.ScheduleNext(reading, startedAt, DateTimeOffset.Now);
             }));
             if (!_closing && due.Any(provider => provider.Reading.Error is null))
-                ReadingCache.Save(_providers);
+                ReadingCache.Save(_providers, _cachePath);
         }
         finally
         {
@@ -284,14 +321,14 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
-    private void UpdateDisplay()
+    internal void UpdateDisplay()
     {
         _notification.Visible = VisibleProviders.Length == 0;
         _widget.UpdateReading();
         _panel.UpdateReading(VisibleProviders, _refreshing);
     }
 
-    private void ShowAlerts()
+    internal void ShowAlerts()
     {
         // Windows retiene la notificación en pantalla completa o con No molestar.
         if (_configuring) return;
@@ -300,7 +337,7 @@ internal sealed class TrayApp : ApplicationContext
         UsageNotifier.Show(notices);
     }
 
-    private void OpenFromNotification()
+    internal void OpenFromNotification()
     {
         if (_closing) return;
         if (_configuring)
@@ -333,7 +370,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private Rectangle PanelAnchor => _widget.Visible ? _widget.Bounds : new Rectangle(Cursor.Position, Size.Empty);
 
-    private void TogglePanel(bool fromClick = false)
+    internal void TogglePanel(bool fromClick = false)
     {
         if (_closing || _configuring) return;
         if (fromClick && _panel.ConsumeDeactivationClick(Cursor.Position)) return;

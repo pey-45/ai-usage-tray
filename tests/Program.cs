@@ -266,6 +266,7 @@ ModelTests.Run();
 await SourcesTests.RunAsync();
 PanelTests.Run();
 ConfigurationTests.Run();
+AppTests.Run();
 
 internal static class NativeProbe
 {
