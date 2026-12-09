@@ -42,7 +42,9 @@ try {
             /d:sonar.qualitygate.wait=true
     } "Inicio del análisis"
     Invoke-Checked { dotnet build UsageTray.csproj -c Release --no-incremental -nologo -v quiet } "Compilar la app"
-    Invoke-Checked { dotnet sonarscanner end /d:sonar.token=$token } "Fin del análisis"
+    # Si falla la puerta de calidad, end termina con error, pero el resumen de abajo dice el motivo.
+    dotnet sonarscanner end /d:sonar.token=$token
+    $gateFailed = $LASTEXITCODE -ne 0
 }
 finally { Pop-Location }
 
@@ -61,6 +63,7 @@ $failures = @()
 if ($measures.coverage -lt $MinimumCoverage) { $failures += "cobertura $($measures.coverage) % < $MinimumCoverage %" }
 if ($measures.branch_coverage -lt $MinimumCoverage) { $failures += "cobertura de condiciones $($measures.branch_coverage) % < $MinimumCoverage %" }
 if ($issues.Count -gt 0) { $failures += "$($issues.Count) problemas abiertos" }
+if ($gateFailed) { $failures += "puerta de calidad no superada" }
 if ($measures.security_hotspots -gt 0) { $failures += "$($measures.security_hotspots) puntos de seguridad sin revisar" }
 if ($failures.Count -gt 0) { throw "Objetivos no cumplidos: $($failures -join '; ')." }
 "Objetivos cumplidos: cobertura >= $MinimumCoverage %, sin problemas ni puntos de seguridad."
