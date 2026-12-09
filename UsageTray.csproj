@@ -14,6 +14,7 @@
     <Compile Remove="tests\**\*.cs;artifacts\**\*.cs" />
     <EmbeddedResource Include="assets\*.ico" />
     <EmbeddedResource Include="assets\*.png" />
+    <InternalsVisibleTo Include="CodexUsageSource.Tests" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Toolkit.Uwp.Notifications" Version="7.1.3" />

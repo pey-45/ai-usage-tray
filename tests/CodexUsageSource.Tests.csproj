@@ -8,7 +8,7 @@
     <PlatformTarget>x64</PlatformTarget>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\UsageTray.csproj" Aliases="WidgetApp" />
-    <Compile Include="..\src\**\*.cs" Exclude="..\src\App\**;..\src\UI\Widget\UsageWidget.cs;..\src\Alerts\UsageNotifier.cs" />
+    <!-- Las pruebas usan el ensamblado de la app (InternalsVisibleTo): una sola copia del código y sus recursos. -->
+    <ProjectReference Include="..\UsageTray.csproj" />
   </ItemGroup>
 </Project>
