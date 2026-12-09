@@ -3,7 +3,7 @@ using static UsageTray.NativeMethods;
 
 namespace UsageTray;
 
-internal sealed class UsageWidget : Form
+internal sealed partial class UsageWidget : Form
 {
     private const int ToolWindow = 0x80;
     private const int NoActivate = 0x08000000;
@@ -44,9 +44,10 @@ internal sealed class UsageWidget : Form
         SetStyle(ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, true);
         UpdateReading();
         _winEvent = OnWinEvent;
-        _foregroundHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, _winEvent,
+        nint callback = Marshal.GetFunctionPointerForDelegate(_winEvent);
+        _foregroundHook = SetWinEventHook(EventSystemForeground, EventSystemForeground, 0, callback,
             0, 0, WinEventOutOfContext);
-        _reorderHook = SetWinEventHook(EventObjectReorder, EventObjectReorder, 0, _winEvent,
+        _reorderHook = SetWinEventHook(EventObjectReorder, EventObjectReorder, 0, callback,
             0, 0, WinEventOutOfContext | WinEventSkipOwnProcess);
     }
 
@@ -262,14 +263,14 @@ internal sealed class UsageWidget : Form
     private delegate void WinEventProc(nint hook, uint eventType, nint window, int objectId, int childId,
         uint threadId, uint eventTime);
 
-    [DllImport("user32.dll")]
-    private static extern nint SetWinEventHook(uint eventMin, uint eventMax, nint module, WinEventProc callback,
+    [LibraryImport("user32.dll")]
+    private static partial nint SetWinEventHook(uint eventMin, uint eventMax, nint module, nint callback,
         uint processId, uint threadId, uint flags);
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UnhookWinEvent(nint hook);
+    private static partial bool UnhookWinEvent(nint hook);
 
-    [DllImport("user32.dll")]
-    private static extern nint GetForegroundWindow();
+    [LibraryImport("user32.dll")]
+    private static partial nint GetForegroundWindow();
 }

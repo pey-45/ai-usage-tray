@@ -181,7 +181,11 @@ internal sealed partial class ProviderPanel : Form
     private static nint TaskbarFor(Rectangle bounds)
     {
         const uint nearest = 2;
-        var monitor = MonitorFromPoint(new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), nearest);
+        var monitor = MonitorFromPoint(new NativePoint
+        {
+            X = bounds.Left + bounds.Width / 2,
+            Y = bounds.Top + bounds.Height / 2
+        }, nearest);
         foreach (var name in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
         {
             nint window = 0;
@@ -463,19 +467,25 @@ internal sealed partial class ProviderPanel : Form
         _brushes.Clear();
     }
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X, Y;
+    }
 
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(nint hwnd);
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
-    [DllImport("user32.dll")]
-    private static extern nint MonitorFromPoint(Point point, uint flags);
+    [LibraryImport("user32.dll")]
+    private static partial uint GetDpiForWindow(nint hwnd);
 
-    [DllImport("user32.dll")]
-    private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromPoint(NativePoint point, uint flags);
 
-    [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromWindow(nint hwnd, uint flags);
+
+    [LibraryImport("user32.dll", EntryPoint = "SystemParametersInfoW")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SystemParametersInfo(uint action, uint param, [MarshalAs(UnmanagedType.Bool)] ref bool value, uint winIni);
+    private static partial bool SystemParametersInfo(uint action, uint param, [MarshalAs(UnmanagedType.Bool)] ref bool value, uint winIni);
 }

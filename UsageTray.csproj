@@ -9,6 +9,8 @@
     <Product>AI Usage Tray</Product>
     <AssemblyTitle>AI Usage Tray</AssemblyTitle>
     <PlatformTarget>x64</PlatformTarget>
+    <!-- Lo requiere el código que genera LibraryImport para el marshalling. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="tests\**\*.cs;artifacts\**\*.cs" />

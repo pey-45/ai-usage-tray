@@ -4,7 +4,7 @@ using System.Runtime.InteropServices;
 namespace UsageTray;
 
 // Presenta el dibujo en una ventana por capas (UpdateLayeredWindow) a través de un DIB.
-internal static class LayeredWindow
+internal static partial class LayeredWindow
 {
     private const uint UlwAlpha = 2;
     private const byte AcSrcAlpha = 1;
@@ -35,9 +35,11 @@ internal static class LayeredWindow
                 paint(graphics);
             }
 
-            var source = Point.Empty;
+            var source = new PixelPoint();
             var blend = new BlendFunction { SourceConstantAlpha = 255, AlphaFormat = AcSrcAlpha };
-            return UpdateLayeredWindow(handle, 0, in location, in size, dc, in source, 0, in blend, UlwAlpha);
+            var destination = new PixelPoint { X = location.X, Y = location.Y };
+            var extent = new PixelSize { Width = size.Width, Height = size.Height };
+            return UpdateLayeredWindow(handle, 0, in destination, in extent, dc, in source, 0, in blend, UlwAlpha);
         }
         finally
         {
@@ -61,31 +63,43 @@ internal static class LayeredWindow
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct PixelPoint
+    {
+        public int X, Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PixelSize
+    {
+        public int Width, Height;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct BlendFunction
     {
         public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat;
     }
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UpdateLayeredWindow(nint window, nint destinationDc, in Point destination,
-        in Size size, nint sourceDc, in Point source, uint colorKey, in BlendFunction blend, uint flags);
+    private static partial bool UpdateLayeredWindow(nint window, nint destinationDc, in PixelPoint destination,
+        in PixelSize size, nint sourceDc, in PixelPoint source, uint colorKey, in BlendFunction blend, uint flags);
 
-    [DllImport("gdi32.dll")]
-    private static extern nint CreateCompatibleDC(nint dc);
+    [LibraryImport("gdi32.dll")]
+    private static partial nint CreateCompatibleDC(nint dc);
 
-    [DllImport("gdi32.dll")]
-    private static extern nint CreateDIBSection(nint dc, in BitmapInfoHeader header, uint usage,
+    [LibraryImport("gdi32.dll")]
+    private static partial nint CreateDIBSection(nint dc, in BitmapInfoHeader header, uint usage,
         out nint bits, nint section, uint offset);
 
-    [DllImport("gdi32.dll")]
-    private static extern nint SelectObject(nint dc, nint gdiObject);
+    [LibraryImport("gdi32.dll")]
+    private static partial nint SelectObject(nint dc, nint gdiObject);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DeleteObject(nint gdiObject);
+    private static partial bool DeleteObject(nint gdiObject);
 
-    [DllImport("gdi32.dll")]
+    [LibraryImport("gdi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool DeleteDC(nint dc);
+    private static partial bool DeleteDC(nint dc);
 }

@@ -1,12 +1,11 @@
 using System.Runtime.InteropServices;
-using System.Text;
 using Microsoft.Win32;
 using static UsageTray.NativeMethods;
 
 namespace UsageTray;
 
 // Barra de tareas y otras ventanas: pantalla completa, tema y orden Z del widget.
-internal static class TaskbarWatcher
+internal static partial class TaskbarWatcher
 {
     private const int GwlpHwndParent = -8;
     private const int GwlExStyle = -20;
@@ -57,8 +56,9 @@ internal static class TaskbarWatcher
             || (DwmGetWindowAttribute(window, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
             return false;
 
-        var name = new StringBuilder(256);
-        string className = GetClassName(window, name, name.Capacity) == 0 ? "" : name.ToString();
+        Span<ushort> name = stackalloc ushort[256];
+        int length = GetClassNameW(window, ref MemoryMarshal.GetReference(name), name.Length);
+        string className = length <= 0 ? "" : new string(MemoryMarshal.Cast<ushort, char>(name)[..length]);
 
         string? processName = GetProcessName(pid);
         if (!IsFullscreenCandidate(className, processName))
@@ -157,30 +157,30 @@ internal static class TaskbarWatcher
         return (theme?.GetValue("SystemUsesLightTheme") ?? theme?.GetValue("AppsUseLightTheme")) is 0;
     }
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
-    private static extern nint FindWindow(string className, string? windowName);
+    [LibraryImport("user32.dll", EntryPoint = "FindWindowW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint FindWindow(string className, string? windowName);
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsZoomed(nint window);
+    private static partial bool IsZoomed(nint window);
 
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+    [LibraryImport("user32.dll")]
+    private static partial uint GetWindowThreadProcessId(nint window, out uint processId);
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmGetWindowAttribute(nint window, uint attribute, out int value, uint size);
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmGetWindowAttribute(nint window, uint attribute, out int value, uint size);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
-    private static extern int GetClassName(nint window, StringBuilder name, int maxCount);
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")]
+    private static partial int GetClassNameW(nint window, ref ushort name, int maxCount);
 
-    [DllImport("user32.dll")]
-    private static extern nint GetWindow(nint window, uint command);
+    [LibraryImport("user32.dll")]
+    private static partial nint GetWindow(nint window, uint command);
 
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
-    private static extern nint SetWindowLongPtrW(nint window, int index, nint newValue);
+    [LibraryImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    private static partial nint SetWindowLongPtrW(nint window, int index, nint newValue);
 
-    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
-    private static extern nint GetWindowLongPtrW(nint window, int index);
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static partial nint GetWindowLongPtrW(nint window, int index);
 }
 
 // Barra de tareas del sistema: ventana, rectángulo y si está autooculta.

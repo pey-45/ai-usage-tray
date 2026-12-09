@@ -9,7 +9,7 @@ namespace UsageTray;
 /// <summary>
 /// Starts a CLI on an inactive desktop and confines it to a one-process job from creation.
 /// </summary>
-internal sealed class SilentProcessJob : IDisposable
+internal sealed partial class SilentProcessJob : IDisposable
 {
     private const int JobObjectExtendedLimitInformationClass = 9;
     private const uint JobObjectLimitActiveProcess = 0x00000008;
@@ -156,9 +156,15 @@ internal sealed class SilentProcessJob : IDisposable
         InitializeProcThreadAttributeList(0, 2, 0, ref size);
         nint attributes = Marshal.AllocHGlobal(checked((nint)size));
         nint values = 0;
+        // El generador de LibraryImport exige estructuras blittables: el nombre del escritorio se pasa como puntero.
+        nint desktopPointer = 0;
+        // CreateProcessW puede escribir en la línea de comandos, así que debe ir en memoria nativa propia.
+        nint commandLinePointer = 0;
         try
         {
             values = Marshal.AllocHGlobal(4 * nint.Size);
+            desktopPointer = Marshal.StringToHGlobalUni(desktopName);
+            commandLinePointer = Marshal.StringToHGlobalUni(commandLine.ToString());
             if (!InitializeProcThreadAttributeList(attributes, 2, 0, ref size))
                 throw new Win32Exception();
             try
@@ -174,14 +180,14 @@ internal sealed class SilentProcessJob : IDisposable
                 {
                     StartupInfo = new StartupInfo
                     {
-                        Size = (uint)Marshal.SizeOf<StartupInfoEx>(), Desktop = desktopName,
+                        Size = (uint)Marshal.SizeOf<StartupInfoEx>(), Desktop = desktopPointer,
                         Flags = StartfUseShowWindow | StartfForceOffFeedback | StartfUseStdHandles,
                         Input = handles[0], Output = handles[1], Error = handles[2]
                     },
                     Attributes = attributes
                 };
                 const uint flags = CreateNoWindow | CreateUnicodeEnvironment | ExtendedStartupInfoPresent | CreateSuspended;
-                if (!CreateProcessW(null, commandLine, 0, 0, true, flags, environment,
+                if (!CreateProcessW(null, commandLinePointer, 0, 0, true, flags, environment,
                     startInfo.WorkingDirectory.Length == 0 ? null : startInfo.WorkingDirectory, in startup, out var created))
                     throw new Win32Exception();
 
@@ -214,6 +220,8 @@ internal sealed class SilentProcessJob : IDisposable
         }
         finally
         {
+            if (desktopPointer != 0) Marshal.FreeHGlobal(desktopPointer);
+            if (commandLinePointer != 0) Marshal.FreeHGlobal(commandLinePointer);
             Marshal.FreeHGlobal(values);
             Marshal.FreeHGlobal(attributes);
         }
@@ -263,7 +271,7 @@ internal sealed class SilentProcessJob : IDisposable
     {
         public uint Size;
         public nint Reserved;
-        public string Desktop;
+        public nint Desktop;
         public nint Title;
         public uint X, Y, XSize, YSize, XCountChars, YCountChars, FillAttribute, Flags;
         public ushort ShowWindow, ReservedSize;
@@ -320,54 +328,54 @@ internal sealed class SilentProcessJob : IDisposable
         public nuint PeakJobMemoryUsed;
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint CreateJobObjectW(nint jobAttributes, string? name);
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateJobObjectW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial nint CreateJobObjectW(nint jobAttributes, string? name);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetInformationJobObject(nint job, int infoClass,
+    private static partial bool SetInformationJobObject(nint job, int infoClass,
         in JobObjectExtendedLimitInformation info, uint length);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool InitializeProcThreadAttributeList(nint list, int count, uint flags, ref nuint size);
+    private static partial bool InitializeProcThreadAttributeList(nint list, int count, uint flags, ref nuint size);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, nint value,
+    private static partial bool UpdateProcThreadAttribute(nint list, uint flags, nuint attribute, nint value,
         nuint size, nint previousValue, nint returnSize);
 
-    [DllImport("kernel32.dll")]
-    private static extern void DeleteProcThreadAttributeList(nint list);
+    [LibraryImport("kernel32.dll")]
+    private static partial void DeleteProcThreadAttributeList(nint list);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateProcessW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CreateProcessW(string? application, StringBuilder commandLine, nint processAttributes,
+    private static partial bool CreateProcessW(string? application, nint commandLine, nint processAttributes,
         nint threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, string environment,
         string? currentDirectory, in StartupInfoEx startupInfo, out ProcessInformation processInformation);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern uint ResumeThread(nint thread);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint ResumeThread(nint thread);
 
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetCurrentThreadId();
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern nint GetThreadDesktop(uint thread);
+    [LibraryImport("user32.dll", SetLastError = true)]
+    private static partial nint GetThreadDesktop(uint thread);
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [LibraryImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetThreadDesktop(nint desktop);
+    private static partial bool SetThreadDesktop(nint desktop);
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-    private static extern nint CreateDesktopW(string name, nint device, nint deviceMode, uint flags,
+    [LibraryImport("user32.dll", EntryPoint = "CreateDesktopW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial nint CreateDesktopW(string name, nint device, nint deviceMode, uint flags,
         uint desiredAccess, nint attributes);
 
-    [DllImport("user32.dll")]
+    [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseDesktop(nint desktop);
+    private static partial bool CloseDesktop(nint desktop);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool CloseHandle(nint handle);
+    private static partial bool CloseHandle(nint handle);
 }
