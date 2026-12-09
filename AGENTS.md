@@ -23,6 +23,9 @@ Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de 
 - `src/UI/Widget/TaskbarWatcher.cs`: `TaskbarWatcher` (pantalla completa, tema de la barra y orden Z del widget).
 - `src/UI/Widget/HideDelay.cs`: `HideDelay`, la confirmación de 500 ms antes de ocultar por pantalla completa
   o barra autooculta.
+- `src/UI/Widget/WidgetGeometry.cs`: medidas del widget (fuentes, logo y columnas) para el DPI y la altura actuales.
+- `src/UI/Widget/WidgetPainter.cs`: dibujo del contenido del widget (fondo/resaltado, logos, cifras y etiquetas).
+- `src/UI/Widget/LayeredWindow.cs`: presenta el dibujo en la ventana por capas mediante un DIB (Win32/GDI).
 - `src/UI/Panel/ProviderPanel.cs`: panel emergente estilo flyout de Windows 11, creado una sola vez y dibujado en un
   único control (tarjetas, porcentajes, reinicios, errores, barras, pie, desplazamiento y animación).
 - `src/UI/Settings/ConfigurationForm.cs`: proveedores (activar, ordenar, comprobar conexión, avisos por límite), tema,

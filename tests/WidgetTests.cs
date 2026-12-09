@@ -106,6 +106,33 @@ internal static class WidgetTests
         Check(Covers(-1920, 0, 3840, 1080), "Multi-monitor capture overlays must count as covering the screen");
         Check(!Covers(0, 0, 1920, 1032), "Normal windows stopping at the taskbar must not count as covering the screen");
 
+        // La geometría se mide con los mismos datos que pinta el widget: dos bloques en una fila y uno en dos filas.
+        var firstState = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true })
+        {
+            Reading = new([new(MetricWindow.Session, 42), new(MetricWindow.Weekly, 73)]),
+            UpdatedAt = DateTimeOffset.Now
+        };
+        var secondState = new ProviderState(ProviderSources.All[1], new() { Id = "codex", Enabled = true })
+        {
+            Reading = new([new(MetricWindow.Session, 12), new(MetricWindow.Weekly, 25)]),
+            UpdatedAt = DateTimeOffset.Now
+        };
+        using (var oneRow = WidgetGeometry.Measure([firstState, secondState], 96, 40, false))
+        {
+            Check(oneRow.Width > 0, "Widget geometry must produce a positive width");
+            Check(oneRow.BlockColumnWidths.Length == 2, "One row must lay out one block per provider");
+        }
+        using (var twoRows = WidgetGeometry.Measure([firstState, secondState], 96, 40, true))
+        {
+            Check(twoRows.Width > 0, "Two rows must also produce a positive width");
+            Check(twoRows.BlockColumnWidths.Length == 1, "Two rows must lay out both providers in one block");
+        }
+        var failedState = new ProviderState(ProviderSources.All[0], new() { Id = "claude", Enabled = true })
+        {
+            Reading = new([], new(ErrorCode.NoConnection))
+        };
+        Check(WidgetGeometry.HasNoReading(failedState), "A provider with an error and no reading must be reported as unavailable");
+
         // Real Win32 Z-order test: when a topmost taskbar window is raised, an owned widget stays above it atomically,
         // and EnsureAboveTaskbar must never jump the widget above a topmost overlay (such as a screenshot capture window).
         using var fakeTaskbar = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, TopMost = true, Size = new(200, 40) };

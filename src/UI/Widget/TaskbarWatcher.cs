@@ -17,6 +17,15 @@ internal static class TaskbarWatcher
     private const uint DwmwaCloaked = 14;
     private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
+    internal static TaskbarInfo Read(Screen screen)
+    {
+        nint tray = FindWindow("Shell_TrayWnd", null);
+        var bounds = new WindowRect();
+        bool exists = tray != 0 && GetWindowRect(tray, out bounds);
+        bool hidden = exists && bounds.Top >= screen.Bounds.Bottom - 2;
+        return new TaskbarInfo(tray, bounds, exists, hidden);
+    }
+
     internal static (nint Window, bool Immediate) FindFullscreenWindow(nint tray, nint foreground, Rectangle screen, bool taskbarHidden)
     {
         if (TryGetFullscreenWindow(foreground, screen, taskbarHidden, out bool immediate))
@@ -149,6 +158,9 @@ internal static class TaskbarWatcher
         return (theme?.GetValue("SystemUsesLightTheme") ?? theme?.GetValue("AppsUseLightTheme")) is 0;
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
+    private static extern nint FindWindow(string className, string? windowName);
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsZoomed(nint window);
@@ -171,3 +183,6 @@ internal static class TaskbarWatcher
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern nint GetWindowLongPtrW(nint window, int index);
 }
+
+// Barra de tareas del sistema: ventana, rectángulo y si está autooculta.
+internal readonly record struct TaskbarInfo(nint Tray, WindowRect Bounds, bool Exists, bool Hidden);
