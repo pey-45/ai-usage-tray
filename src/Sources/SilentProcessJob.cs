@@ -227,7 +227,7 @@ internal sealed partial class SilentProcessJob : IDisposable
         }
     }
 
-    private static void AppendArgument(StringBuilder commandLine, string argument)
+    internal static void AppendArgument(StringBuilder commandLine, string argument)
     {
         commandLine.Append(' ');
         if (argument.Length != 0 && !argument.Any(character => char.IsWhiteSpace(character) || character == '"'))

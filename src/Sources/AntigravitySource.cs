@@ -16,20 +16,21 @@ internal static class AntigravitySource
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "agy-usage.log");
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(45);
 
-    public static async Task<ProviderReading> ReadAsync()
+    public static Task<ProviderReading> ReadAsync() => ReadAsync(FindAgyExecutable(), LogFilePath, null);
+
+    internal static async Task<ProviderReading> ReadAsync(string? executable, string logFilePath, TimeSpan? timeout)
     {
         // Like Claude and Codex, Gemini uses the local session, so it reads real data even in AI_USAGE_TRAY_FAKE mode.
         try
         {
-            var executable = FindAgyExecutable();
             if (executable is null)
                 return new([], new(ErrorCode.AntigravityNotInstalled));
 
             // Keep agy from leaving a new log file in ~/.gemini/antigravity-cli/log on every poll.
-            Directory.CreateDirectory(Path.GetDirectoryName(LogFilePath)!);
-            try { File.Delete(LogFilePath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            Directory.CreateDirectory(Path.GetDirectoryName(logFilePath)!);
+            try { File.Delete(logFilePath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
 
-            return await ReadFromProcessAsync(CreateStartInfo(executable, LogFilePath), logFilePath: LogFilePath);
+            return await ReadFromProcessAsync(CreateStartInfo(executable, logFilePath), timeout, logFilePath);
         }
         catch (OperationCanceledException)
         {
@@ -168,7 +169,7 @@ internal static class AntigravitySource
         || text.Contains("tls handshake", StringComparison.OrdinalIgnoreCase)
         || text.Contains("connection reset", StringComparison.OrdinalIgnoreCase);
 
-    private static string? FindAgyExecutable()
+    internal static string? FindAgyExecutable()
     {
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);

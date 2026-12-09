@@ -9,9 +9,9 @@ internal static class SettingsStore
     internal static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "settings.json");
 
-    public static AppLanguage LoadLanguageOrDefault()
+    public static AppLanguage LoadLanguageOrDefault(string? path = null)
     {
-        try { return Load().Language; }
+        try { return Load(path).Language; }
         catch { return Localization.Detect(); }
     }
 

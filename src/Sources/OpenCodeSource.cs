@@ -13,29 +13,32 @@ internal static class OpenCodeSource
     // La CLI con su servidor privado usa 3 procesos; se deja uno de margen.
     private const uint OpenCodeWindowsProcesses = 4;
 
-    internal static async Task<ProviderReading> ReadAsync()
+    internal static Task<ProviderReading> ReadAsync() => ReadAsync(FindOpenCodeExecutable(), FindWslExecutable());
+
+    internal static async Task<ProviderReading> ReadAsync(string? windowsExecutable, string wslExecutable,
+        TimeSpan? timeout = null)
     {
         ProviderReading? windows = null;
-        if (FindOpenCodeExecutable() is { } executable)
+        if (windowsExecutable is { } executable)
         {
             // Sin el servicio de fondo de OpenCode, la CLI lo arranca como hijo; --standalone usa uno privado
             // que vive dentro del job y muere con él.
             windows = await ReadOpenCodeCliAsync(executable, ["--standalone", "api", "GET", OpenCodeUsageRoute],
-                SourceKey.OpenCodeWindows);
+                SourceKey.OpenCodeWindows, timeout);
             if (windows.Error is null) return windows;
         }
 
-        var wsl = await ReadOpenCodeCliAsync(FindWslExecutable(),
+        var wsl = await ReadOpenCodeCliAsync(wslExecutable,
             ["-d", OpenCodeDistribution, "--", "bash", "-c",
                 $"OPENCODE_DISABLE_AUTOUPDATE=1 exec \"$HOME/.opencode/bin/opencode\" api GET {OpenCodeUsageRoute}"],
-            SourceKey.OpenCodeWsl);
+            SourceKey.OpenCodeWsl, timeout);
         if (wsl.Error is null) return wsl;
         if (wsl.Error.Code == ErrorCode.OpenCodeNotInstalledWsl)
             return windows ?? new([], new(ErrorCode.OpenCodeNotInstalled));
         return windows ?? wsl;
     }
 
-    private static string? FindOpenCodeExecutable()
+    internal static string? FindOpenCodeExecutable()
     {
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
@@ -55,7 +58,7 @@ internal static class OpenCodeSource
         return null;
     }
 
-    private static string FindWslExecutable()
+    internal static string FindWslExecutable()
     {
         // The System32 launcher can spawn a second wsl.exe, which the single-process job blocks.
         var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "WSL", "wsl.exe");
@@ -69,12 +72,12 @@ internal static class OpenCodeSource
     }
 
     private static async Task<ProviderReading> ReadOpenCodeCliAsync(string executable, string[] arguments,
-        string source)
+        string source, TimeSpan? timeout = null)
     {
         try
         {
             var output = await RunAsync(executable, arguments,
-                source == SourceKey.OpenCodeWindows ? OpenCodeWindowsProcesses : 1);
+                source == SourceKey.OpenCodeWindows ? OpenCodeWindowsProcesses : 1, timeout);
             using var document = JsonDocument.Parse(output);
             return Parse(document.RootElement);
         }
@@ -110,7 +113,7 @@ internal static class OpenCodeSource
             : new(ErrorCode.NoLimits, source);
 
     internal static async Task<string> RunAsync(string executable, string[] arguments,
-        uint maxProcesses = 1)
+        uint maxProcesses = 1, TimeSpan? timeout = null)
     {
         var startInfo = new ProcessStartInfo(executable);
         startInfo.Environment["OPENCODE_DISABLE_AUTOUPDATE"] = "1";
@@ -119,7 +122,7 @@ internal static class OpenCodeSource
             startInfo.ArgumentList.Add(argument);
 
         using var job = SilentProcessJob.Start(startInfo, maxProcesses);
-        string output = await job.RunToEndAsync(OpenCodeTimeout);
+        string output = await job.RunToEndAsync(timeout ?? OpenCodeTimeout);
 
         if (job.Process.ExitCode != 0)
             throw new OpenCodeExitException(job.Process.ExitCode);

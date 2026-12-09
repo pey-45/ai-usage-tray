@@ -12,27 +12,30 @@ internal static class ClaudeSource
         ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
     private static readonly HttpClient ClaudeClient = new() { Timeout = TimeSpan.FromSeconds(15) };
 
-    public static async Task<ProviderReading> ReadAsync()
+    public static Task<ProviderReading> ReadAsync() => ReadAsync(null, null, null);
+
+    internal static async Task<ProviderReading> ReadAsync(string? credentialsPath, HttpMessageHandler? handler,
+        ProcessStartInfo? refreshStartInfo, DateTimeOffset? now = null)
     {
-        string path = Path.Combine(Profile, ".claude", ".credentials.json");
+        string path = credentialsPath ?? Path.Combine(Profile, ".claude", ".credentials.json");
 
         try
         {
             // Renueva si el token ya caducó y, si no, una sola vez tras un 401.
             var credentials = await ReadClaudeCredentialsAsync(path);
-            bool refreshed = credentials.ExpiresAt <= DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            bool refreshed = credentials.ExpiresAt <= (now ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds();
             if (refreshed)
                 credentials = await RefreshAndReadAsync();
 
-            var usage = await RequestClaudeUsageAsync(credentials.Token);
+            var usage = await RequestClaudeUsageAsync(credentials.Token, handler);
             if (usage is null && !refreshed)
-                usage = await RequestClaudeUsageAsync((await RefreshAndReadAsync()).Token);
+                usage = await RequestClaudeUsageAsync((await RefreshAndReadAsync()).Token, handler);
 
             return usage ?? new([], new(ErrorCode.SessionExpired));
 
             async Task<(string Token, long ExpiresAt)> RefreshAndReadAsync()
             {
-                await RefreshClaudeCredentialsAsync();
+                await RefreshClaudeCredentialsAsync(refreshStartInfo);
                 return await ReadClaudeCredentialsAsync(path);
             }
         }
@@ -114,20 +117,24 @@ internal static class ClaudeSource
         return candidates.FirstOrDefault(File.Exists);
     }
 
-    private static async Task RefreshClaudeCredentialsAsync()
+    private static async Task RefreshClaudeCredentialsAsync(ProcessStartInfo? startInfo)
     {
-        using var job = SilentProcessJob.Start(CreateRefreshStartInfo());
+        using var job = SilentProcessJob.Start(startInfo ?? CreateRefreshStartInfo());
         await job.RunToEndAsync(TimeSpan.FromSeconds(30));
     }
 
-    private static async Task<ProviderReading?> RequestClaudeUsageAsync(string token)
+    private static async Task<ProviderReading?> RequestClaudeUsageAsync(string token, HttpMessageHandler? handler)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, "https://api.anthropic.com/api/oauth/usage");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         request.Headers.Add("anthropic-beta", "oauth-2025-04-20");
         request.Headers.UserAgent.ParseAdd("usage-tray");
 
-        using var response = await ClaudeClient.SendAsync(request);
+        using var ownedClient = handler is null ? null : new HttpClient(handler, disposeHandler: false)
+        {
+            Timeout = TimeSpan.FromSeconds(15)
+        };
+        using var response = await (ownedClient ?? ClaudeClient).SendAsync(request);
         if (response.StatusCode == HttpStatusCode.Unauthorized)
             return null;
 

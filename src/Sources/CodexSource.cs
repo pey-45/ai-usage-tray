@@ -10,15 +10,16 @@ internal static class CodexSource
 {
     private static readonly string[] ServerArguments = ["-c", "check_for_update_on_startup=false", "app-server"];
 
-    public static async Task<ProviderReading> ReadAsync()
+    public static Task<ProviderReading> ReadAsync() => ReadAsync(FindExecutable(), null);
+
+    internal static async Task<ProviderReading> ReadAsync(string? executable, TimeSpan? timeout)
     {
         try
         {
-            var executable = FindExecutable();
             if (executable is null)
                 return new([], new(ErrorCode.NotInstalled, SourceKey.Codex));
 
-            return await ReadFromProcessAsync(CreateStartInfo(executable));
+            return await ReadFromProcessAsync(CreateStartInfo(executable), timeout);
         }
         catch (OperationCanceledException)
         {
@@ -154,39 +155,55 @@ internal static class CodexSource
         }
     }
 
-    private static string? FindExecutable()
+    internal static string? FindExecutable() => FindExecutable(null, null);
+
+    internal static string? FindExecutable(Func<IEnumerable<(string Name, string Root)>>? packages,
+        IEnumerable<string>? directories = null)
     {
-        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-        var paths = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => Path.Combine(path.Trim('"'), "codex.exe"))
-            .Concat([
-                Path.Combine(profile, ".local", "bin", "codex.exe"),
-                Path.Combine(local, "Programs", "OpenAI", "Codex", "bin", "codex.exe"),
-                Path.Combine(roaming, "npm", "node_modules", "@openai", "codex", "vendor", "x86_64-pc-windows-msvc", "codex", "codex.exe"),
-                Path.Combine(roaming, "npm", "node_modules", "@openai", "codex", "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex", "codex.exe")
-            ]);
-        var executable = paths.FirstOrDefault(File.Exists);
+        var executable = (directories ?? DefaultDirectories())
+            .Select(directory => Path.Combine(directory, "codex.exe"))
+            .FirstOrDefault(File.Exists);
         if (executable is not null)
             return executable;
 
         // Desktop installations need not add their bundled CLI to PATH.
+        foreach (var (_, root) in (packages?.Invoke() ?? ReadPackages())
+                     .Where(item => item.Name.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase))
+                     .OrderByDescending(item => item.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var path = Path.Combine(root, "app", "resources", "codex.exe");
+            if (File.Exists(path)) return path;
+        }
+        return null;
+    }
+
+    private static IEnumerable<string> DefaultDirectories()
+    {
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path.Trim('"'))
+            .Concat([
+                Path.Combine(profile, ".local", "bin"),
+                Path.Combine(local, "Programs", "OpenAI", "Codex", "bin"),
+                Path.Combine(roaming, "npm", "node_modules", "@openai", "codex", "vendor", "x86_64-pc-windows-msvc", "codex"),
+                Path.Combine(roaming, "npm", "node_modules", "@openai", "codex", "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "codex")
+            ]);
+    }
+
+    private static IEnumerable<(string Name, string Root)> ReadPackages()
+    {
         using var packages = Registry.CurrentUser.OpenSubKey(
             @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
         foreach (var name in (packages?.GetSubKeyNames() ?? [])
-                     .Where(name => name.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase))
-                     .OrderByDescending(name => name, StringComparer.OrdinalIgnoreCase))
+                     .Where(name => name.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase)))
         {
             using var key = packages!.OpenSubKey(name);
             if (key?.GetValue("PackageRootFolder") is string root)
-            {
-                var path = Path.Combine(root, "app", "resources", "codex.exe");
-                if (File.Exists(path)) return path;
-            }
+                yield return (name, root);
         }
-        return null;
     }
 
     private sealed class CodexRpcException : Exception;

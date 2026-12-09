@@ -43,7 +43,11 @@ internal sealed class ProviderQueries
     public bool IsBlocked(DateTimeOffset now) => now < BlockedUntil;
     public bool CanRead(DateTimeOffset now) => !_inProgress && !IsBlocked(now);
 
-    public async Task<ProviderReading> ReadAsync(ProviderDefinition definition)
+    public Task<ProviderReading> ReadAsync(ProviderDefinition definition) =>
+        ReadAsync(definition, ProviderSources.ReadAsync);
+
+    internal async Task<ProviderReading> ReadAsync(ProviderDefinition definition,
+        Func<ProviderDefinition, Task<ProviderReading>> source)
     {
         var now = DateTimeOffset.Now;
         if (IsBlocked(now))
@@ -53,7 +57,7 @@ internal sealed class ProviderQueries
         _inProgress = true;
         try
         {
-            var reading = await ProviderSources.ReadAsync(definition);
+            var reading = await source(definition);
             if (reading.RetryAt is { } retryAt) BlockedUntil = retryAt;
             return reading;
         }

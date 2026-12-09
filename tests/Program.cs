@@ -63,6 +63,99 @@ if (args.FirstOrDefault() == "--fake")
     return;
 }
 
+if (args.FirstOrDefault() == "--fake-claude-write")
+{
+    // Renovación simulada: escribe unas credenciales válidas y termina.
+    string token = args.Length > 3 ? args[3] : "refreshed-token";
+    File.WriteAllText(args[1], $"{{\"claudeAiOauth\":{{\"accessToken\":\"{token}\",\"expiresAt\":{long.Parse(args[2])}}}}}");
+    Console.WriteLine("refreshed");
+    return;
+}
+
+var fakeOpenCodeMode = (args.FirstOrDefault() == "--standalone" || args.FirstOrDefault() == "-d")
+    ? Environment.GetEnvironmentVariable("USAGETRAY_FAKE_OPENCODE") : null;
+if (fakeOpenCodeMode is not null)
+{
+    switch (fakeOpenCodeMode)
+    {
+        case "ok":
+            Console.WriteLine("{\"data\":{\"go\":{\"rolling\":{\"percent\":30,\"resetsAt\":1764349200000}," +
+                "\"weekly\":{\"percent\":100,\"resetsAt\":\"2026-12-01T10:00:00Z\"},\"monthly\":{\"percent\":50,\"resetsAt\":null}}}}");
+            return;
+        case "bad":
+            Console.WriteLine("{not json");
+            return;
+        case "empty":
+            return;
+        case "string":
+            Console.WriteLine("\"text\"");
+            return;
+        case "invalid-op":
+            Console.WriteLine("{\"data\":{\"go\":{\"rolling\":{\"percent\":\"x\"}}}}");
+            return;
+        case "exit127":
+            Environment.ExitCode = 127;
+            return;
+        case "exit1":
+            Environment.ExitCode = 1;
+            return;
+        default:
+            await Task.Delay(Timeout.Infinite);
+            return;
+    }
+}
+
+var fakeCodexMode = args.Contains("app-server")
+    ? Environment.GetEnvironmentVariable("USAGETRAY_FAKE_CODEX") : null;
+if (fakeCodexMode is not null)
+{
+    if (fakeCodexMode == "eof") return;
+    using var initialize = JsonDocument.Parse((await Console.In.ReadLineAsync())!);
+    if (initialize.RootElement.GetProperty("method").GetString() != "initialize")
+        throw new Exception("Missing initialize");
+    Console.WriteLine("{\"id\":1,\"result\":{}}");
+    using var initialized = JsonDocument.Parse((await Console.In.ReadLineAsync())!);
+    if (initialized.RootElement.GetProperty("method").GetString() != "initialized")
+        throw new Exception("Missing initialized");
+    using var query = JsonDocument.Parse((await Console.In.ReadLineAsync())!);
+    if (query.RootElement.GetProperty("method").GetString() != "account/rateLimits/read")
+        throw new Exception("Unexpected RPC");
+    if (fakeCodexMode == "hang") { await Task.Delay(Timeout.Infinite); return; }
+    switch (fakeCodexMode)
+    {
+        case "error":
+            Console.WriteLine("{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"Sign in\"}}");
+            break;
+        case "bad":
+            Console.WriteLine("{not json");
+            break;
+        default:
+            Console.WriteLine("{\"id\":2,\"result\":{\"rateLimits\":{\"primary\":{\"windowDurationMins\":300,\"usedPercent\":42,\"resetsAt\":4102444800},\"secondary\":null}}}");
+            break;
+    }
+    await Console.In.ReadToEndAsync();
+    return;
+}
+
+var fakeAgyMode = args.FirstOrDefault() == "-p" && args.Contains("/usage")
+    ? Environment.GetEnvironmentVariable("USAGETRAY_FAKE_AGY") : null;
+if (fakeAgyMode is not null)
+{
+    switch (fakeAgyMode)
+    {
+        case "usage":
+            Console.WriteLine("{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini\",\"buckets\":[{\"id\":\"gemini-5h\",\"window\":\"5h\",\"remaining_fraction\":0.5}]}]}}}");
+            return;
+        case "network":
+            Console.Error.WriteLine("dial tcp 203.0.113.1:443: connect: connection refused");
+            Environment.ExitCode = 1;
+            return;
+        default:
+            await Task.Delay(Timeout.Infinite);
+            return;
+    }
+}
+
 if (args.FirstOrDefault() == "--fake-agy")
 {
     var mode = args[1];
@@ -85,6 +178,17 @@ if (args.FirstOrDefault() == "--fake-agy")
             Console.Error.WriteLine("unexpected agy failure");
             Environment.ExitCode = 1;
             return;
+        case "exit-zero-empty":
+            return;
+        case "usage":
+            Console.WriteLine(args[2]);
+            return;
+        case "short-log":
+            File.WriteAllText(args[2], "abc\n");
+            return;
+        case "truncate-log":
+            File.WriteAllText(args[2], "short\n");
+            break;
     }
     await Task.Delay(Timeout.Infinite);
     return;
@@ -152,7 +256,14 @@ foreach (var mode in new[] { "eof", "error", "hang" })
 Console.WriteLine("OK: windows, model selection, handshake, notifications, stderr, EOF, RPC errors and timeout.");
 await ProviderTests.RunAsync();
 WidgetTests.Run();
+// WinForms instala un contexto de sincronización sin bomba de mensajes: las esperas siguientes no deben usarlo.
+SynchronizationContext.SetSynchronizationContext(null);
 LocalizationTests.Run();
+SettingsTests.Run();
+TextsTests.Run();
+AlertsTests.Run();
+ModelTests.Run();
+await SourcesTests.RunAsync();
 
 internal static class NativeProbe
 {
