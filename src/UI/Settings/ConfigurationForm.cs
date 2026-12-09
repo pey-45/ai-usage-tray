@@ -11,6 +11,8 @@ internal sealed class ConfigurationForm : Form
     private readonly TableLayoutPanel _providerLayout = CreateProviderLayout();
     private readonly List<AlertRule> _alertRules;
     private readonly AlertLimitsEditor _alertLimits;
+    // Origen de la lectura al comprobar la conexión; las pruebas lo sustituyen para no consultar proveedores reales.
+    private readonly Func<ProviderDefinition, Task<ProviderReading>> _readProvider;
     private ListViewItem? _editingItem;
     private bool _testing;
 #if DEBUG
@@ -26,9 +28,10 @@ internal sealed class ConfigurationForm : Form
 #if DEBUG
         , Action<ProviderState, IReadOnlyList<AlertRule>, Action>? previewAlert = null
 #endif
-        )
+        , Func<ProviderDefinition, Task<ProviderReading>>? readProvider = null)
     {
         _providers = providers;
+        _readProvider = readProvider ?? ProviderSources.ReadAsync;
         _alertRules = alertRules is null
             ? AlertRuleCatalog.Defaults(providers.Select(provider => provider.Preference))
             : [.. alertRules];
@@ -325,7 +328,7 @@ internal sealed class ConfigurationForm : Form
         ProviderReading reading;
         try
         {
-            reading = await provider.Queries.ReadAsync(provider.Definition);
+            reading = await provider.Queries.ReadAsync(provider.Definition, _readProvider);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException
                                           or System.ComponentModel.Win32Exception or OperationCanceledException)

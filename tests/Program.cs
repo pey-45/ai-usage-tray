@@ -264,6 +264,8 @@ TextsTests.Run();
 AlertsTests.Run();
 ModelTests.Run();
 await SourcesTests.RunAsync();
+PanelTests.Run();
+ConfigurationTests.Run();
 
 internal static class NativeProbe
 {
