@@ -52,14 +52,13 @@ internal static class TaskbarWatcher
             || !CoversScreen(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom, screen))
             return false;
 
-        GetWindowThreadProcessId(window, out uint pid);
+        uint pid = GetWindowThreadProcessId(window, out uint windowPid) == 0 ? 0 : windowPid;
         if (pid == Environment.ProcessId
             || (DwmGetWindowAttribute(window, DwmwaCloaked, out int cloaked, sizeof(int)) == 0 && cloaked != 0))
             return false;
 
         var name = new StringBuilder(256);
-        GetClassName(window, name, name.Capacity);
-        string className = name.ToString();
+        string className = GetClassName(window, name, name.Capacity) == 0 ? "" : name.ToString();
 
         string? processName = GetProcessName(pid);
         if (!IsFullscreenCandidate(className, processName))

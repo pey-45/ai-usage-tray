@@ -296,6 +296,36 @@ internal static class ProviderTests
         var codexStart = CodexSource.CreateStartInfo("codex.exe");
         Check(codexStart.ArgumentList.SequenceEqual(["-c", "check_for_update_on_startup=false", "app-server"]),
             "Codex must disable startup update checks");
+        string work = SilentProcessJob.WorkingDirectory();
+        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Check(Directory.Exists(work) && Path.GetFullPath(work).StartsWith(
+                Path.GetFullPath(localAppData) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+            "The CLI work folder must exist under LocalAppData");
+        Check(claudeStart.WorkingDirectory == work && codexStart.WorkingDirectory == work
+            && AntigravitySource.CreateStartInfo("agy.exe", "agy.log").WorkingDirectory == work,
+            "Every CLI must run in the private work folder instead of %TEMP%");
+        string? originalPath = Environment.GetEnvironmentVariable("PATH");
+        string claudeDir = Path.Combine(Path.GetTempPath(), $"usage-tray-claude-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(claudeDir);
+        try
+        {
+            string claudeExecutable = Path.Combine(claudeDir, "claude.exe");
+            File.WriteAllText(claudeExecutable, "");
+            Environment.SetEnvironmentVariable("PATH", claudeDir + Path.PathSeparator + originalPath);
+            Check(ClaudeSource.FindExecutable() == claudeExecutable,
+                "Claude must be located by its absolute path on PATH");
+            Check(ClaudeSource.CreateRefreshStartInfo().FileName == claudeExecutable,
+                "The token refresh must run the located absolute path");
+            string claudeFallback = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin", "claude.exe");
+            Check(ClaudeSource.CreateRefreshStartInfo(null).FileName == claudeFallback,
+                "Without a located CLI the refresh must still use an absolute fallback path");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("PATH", originalPath);
+            Directory.Delete(claudeDir, true);
+        }
         {
             var probeInfo = new System.Diagnostics.ProcessStartInfo(Environment.ProcessPath!, "--fake-spawn-child");
             using var job = SilentProcessJob.Start(probeInfo);
@@ -304,6 +334,7 @@ internal static class ProviderTests
             await job.Process.WaitForExitAsync(deadline.Token);
             Check(outcome == "BLOCKED" && job.Process.ExitCode == 0,
                 $"The CLI must start without a console on its own desktop and be unable to spawn a child, got '{outcome}'");
+            job.Dispose(); // Un segundo Dispose no debe cerrar un handle ajeno reutilizado.
         }
         string agyUsage = """
         {"conversation_id":"","status":"SUCCESS","response":"...","num_turns":0,

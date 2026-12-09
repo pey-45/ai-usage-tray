@@ -377,7 +377,7 @@ internal sealed partial class ProviderPanel : Form
         if (e.Button != MouseButtons.Left) return;
         var action = _pressed;
         Capture = false;
-        if (action == HitAction(e.Location)) InvokeAction(action);
+        if (action == HitAction(e.Location)) _ = InvokeAction(action);
     }
 
     protected override void OnMouseCaptureChanged(EventArgs e)
@@ -411,16 +411,20 @@ internal sealed partial class ProviderPanel : Form
                 break;
             case Keys.Enter:
             case Keys.Space:
-                InvokeAction(_keyboardAction);
+                _ = InvokeAction(_keyboardAction);
                 break;
             default: return base.ProcessCmdKey(ref msg, keyData);
         }
         return true;
     }
 
-    private async void InvokeAction(FooterAction action)
+    private async Task InvokeAction(FooterAction action)
     {
-        if (action == FooterAction.Refresh && IsEnabled(action)) await _refresh();
+        if (action == FooterAction.Refresh && IsEnabled(action))
+        {
+            try { await _refresh(); }
+            catch (Exception) { } // RefreshAllAsync ya refleja sus errores en el panel; aquí solo evita una tarea sin observar.
+        }
         if (action == FooterAction.Configure)
         {
             Dismiss();

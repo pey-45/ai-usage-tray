@@ -51,7 +51,7 @@ internal static class CodexSource
     {
         var startInfo = new ProcessStartInfo(executable)
         {
-            WorkingDirectory = Path.GetTempPath()
+            WorkingDirectory = SilentProcessJob.WorkingDirectory()
         };
         foreach (var argument in ServerArguments) startInfo.ArgumentList.Add(argument);
         return startInfo;

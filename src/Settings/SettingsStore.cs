@@ -4,6 +4,8 @@ namespace UsageTray;
 
 internal static class SettingsStore
 {
+    private static readonly JsonSerializerOptions SaveOptions = new() { WriteIndented = true };
+
     internal static readonly string FilePath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "settings.json");
 
@@ -81,7 +83,7 @@ internal static class SettingsStore
         path ??= FilePath;
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
         var temporary = path + ".tmp";
-        File.WriteAllText(temporary, JsonSerializer.Serialize(preferences, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(temporary, JsonSerializer.Serialize(preferences, SaveOptions));
         File.Move(temporary, path, overwrite: true);
     }
 }

@@ -57,7 +57,7 @@ internal static class AntigravitySource
     {
         var startInfo = new ProcessStartInfo(executable)
         {
-            WorkingDirectory = Path.GetTempPath()
+            WorkingDirectory = SilentProcessJob.WorkingDirectory()
         };
         foreach (var argument in UsageArguments) startInfo.ArgumentList.Add(argument);
         startInfo.ArgumentList.Add("--log-file");

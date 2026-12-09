@@ -153,10 +153,16 @@ internal sealed partial class ProviderPanel
         for (int i = 1; i < _hoverLevel.Length; i++)
         {
             double target = HoverTarget((FooterAction)i), level = _hoverLevel[i];
-            if (level == target) continue;
-            double step = elapsed / (target > level ? HoverInMilliseconds : HoverOutMilliseconds);
-            _hoverLevel[i] = target > level ? Math.Min(target, level + step) : Math.Max(target, level - step);
-            moving |= _hoverLevel[i] != target;
+            if (target > level)
+            {
+                _hoverLevel[i] = Math.Min(target, level + elapsed / HoverInMilliseconds);
+                moving |= _hoverLevel[i] < target;
+            }
+            else if (target < level)
+            {
+                _hoverLevel[i] = Math.Max(target, level - elapsed / HoverOutMilliseconds);
+                moving |= _hoverLevel[i] > target;
+            }
         }
         if (!moving) _hoverTimer.Stop();
         Invalidate(Footer);

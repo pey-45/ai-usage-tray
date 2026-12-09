@@ -3,7 +3,6 @@ using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Text;
-using Microsoft.Win32.SafeHandles;
 
 namespace UsageTray;
 
@@ -26,14 +25,14 @@ internal sealed class SilentProcessJob : IDisposable
     private const uint ProcThreadAttributeHandleList = 0x00020002;
     private const uint ProcThreadAttributeJobList = 0x0002000D;
 
-    private readonly SafeFileHandle _job;
+    private nint _job;
     private nint _desktop;
     public Process Process { get; }
     public StreamWriter StandardInput { get; }
     public StreamReader StandardOutput { get; }
     public StreamReader StandardError { get; }
 
-    private SilentProcessJob(SafeFileHandle job, nint desktop, Process process, StreamWriter input,
+    private SilentProcessJob(nint job, nint desktop, Process process, StreamWriter input,
         StreamReader output, StreamReader error)
     {
         _job = job;
@@ -47,13 +46,13 @@ internal sealed class SilentProcessJob : IDisposable
     // Por defecto un solo proceso; quien necesite hijos (siguen en el job y el escritorio oculto) sube el límite.
     public static SilentProcessJob Start(ProcessStartInfo startInfo, uint maxProcesses = 1)
     {
-        var job = CreateJobObjectW(0, null);
+        nint job = CreateJobObjectW(0, null);
         nint desktop = 0;
         AnonymousPipeServerStream? input = null, output = null, error = null;
         Process? process = null;
         try
         {
-            if (job.IsInvalid) throw new Win32Exception();
+            if (job == 0) throw new Win32Exception();
             ConfigureJob(job, maxProcesses);
 
             var desktopName = $"UsageTray-{Guid.NewGuid():N}";
@@ -77,7 +76,7 @@ internal sealed class SilentProcessJob : IDisposable
         }
         catch
         {
-            job.Dispose();
+            if (job != 0) CloseHandle(job);
             process?.Dispose();
             input?.Dispose();
             output?.Dispose();
@@ -85,6 +84,15 @@ internal sealed class SilentProcessJob : IDisposable
             if (desktop != 0) CloseDesktop(desktop);
             throw;
         }
+    }
+
+    // Carpeta propia y vacía para que los CLI no recojan configuración ajena de %TEMP%.
+    internal static string WorkingDirectory()
+    {
+        string path = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AI Usage Tray", "work");
+        Directory.CreateDirectory(path);
+        return path;
     }
 
     internal static void Kill(Process process)
@@ -114,7 +122,7 @@ internal sealed class SilentProcessJob : IDisposable
         return await output;
     }
 
-    private static void ConfigureJob(SafeFileHandle job, uint maxProcesses)
+    private static void ConfigureJob(nint job, uint maxProcesses)
     {
         var limits = new JobObjectExtendedLimitInformation
         {
@@ -131,11 +139,11 @@ internal sealed class SilentProcessJob : IDisposable
             throw new Win32Exception();
     }
 
-    private static Process StartInJob(ProcessStartInfo startInfo, SafeFileHandle job, string desktopName,
+    private static Process StartInJob(ProcessStartInfo startInfo, nint job, string desktopName,
         AnonymousPipeServerStream input, AnonymousPipeServerStream output, AnonymousPipeServerStream error)
     {
-        var handles = new[] { input.ClientSafePipeHandle.DangerousGetHandle(),
-            output.ClientSafePipeHandle.DangerousGetHandle(), error.ClientSafePipeHandle.DangerousGetHandle() };
+        var handles = new[] { (nint)long.Parse(input.GetClientHandleAsString()),
+            (nint)long.Parse(output.GetClientHandleAsString()), (nint)long.Parse(error.GetClientHandleAsString()) };
         var commandLine = new StringBuilder().Append('"').Append(startInfo.FileName).Append('"');
         if (startInfo.ArgumentList.Count == 0)
             commandLine.Append(' ').Append(startInfo.Arguments);
@@ -157,7 +165,7 @@ internal sealed class SilentProcessJob : IDisposable
             {
                 Marshal.Copy(handles, 0, values, handles.Length);
                 nint jobValue = values + 3 * nint.Size;
-                Marshal.WriteIntPtr(jobValue, job.DangerousGetHandle());
+                Marshal.WriteIntPtr(jobValue, job);
                 if (!UpdateProcThreadAttribute(attributes, 0, ProcThreadAttributeHandleList, values, (nuint)(3 * nint.Size), 0, 0)
                     || !UpdateProcThreadAttribute(attributes, 0, ProcThreadAttributeJobList, jobValue, (nuint)nint.Size, 0, 0))
                     throw new Win32Exception();
@@ -237,7 +245,8 @@ internal sealed class SilentProcessJob : IDisposable
 
     public void Dispose()
     {
-        _job.Dispose();
+        nint job = Interlocked.Exchange(ref _job, 0);
+        if (job != 0) CloseHandle(job);
         try { StandardInput.Dispose(); }
         finally
         {
@@ -312,11 +321,11 @@ internal sealed class SilentProcessJob : IDisposable
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle CreateJobObjectW(nint jobAttributes, string? name);
+    private static extern nint CreateJobObjectW(nint jobAttributes, string? name);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool SetInformationJobObject(SafeFileHandle job, int infoClass,
+    private static extern bool SetInformationJobObject(nint job, int infoClass,
         in JobObjectExtendedLimitInformation info, uint length);
 
     [DllImport("kernel32.dll", SetLastError = true)]

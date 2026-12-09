@@ -85,11 +85,16 @@ internal static class ClaudeSource
         return (token, oauth.GetProperty("expiresAt").GetInt64());
     }
 
-    internal static ProcessStartInfo CreateRefreshStartInfo()
+    internal static ProcessStartInfo CreateRefreshStartInfo() => CreateRefreshStartInfo(FindExecutable());
+
+    internal static ProcessStartInfo CreateRefreshStartInfo(string? executable)
     {
-        var startInfo = new ProcessStartInfo("claude.exe")
+        // La ruta absoluta evita depender de cómo resuelva el shell "claude"; si no aparece, se usa la
+        // ubicación habitual para que el arranque dé el mismo error de «no instalado».
+        executable ??= Path.Combine(Profile, ".local", "bin", "claude.exe");
+        var startInfo = new ProcessStartInfo(executable)
         {
-            WorkingDirectory = Path.GetTempPath(),
+            WorkingDirectory = SilentProcessJob.WorkingDirectory(),
         };
         // «claude auth status» no renueva un token caducado (comprobado con Claude Code 2.1.337); «claude mcp list»
         // sí, y no gasta cuota. El job impide que arranque los servidores MCP locales. No se desactiva el tráfico
@@ -100,22 +105,19 @@ internal static class ClaudeSource
         return startInfo;
     }
 
+    internal static string? FindExecutable()
+    {
+        var candidates = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
+            .Select(directory => Path.Combine(directory.Trim('"'), "claude.exe"))
+            .Concat([Path.Combine(Profile, ".local", "bin", "claude.exe")]);
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
     private static async Task RefreshClaudeCredentialsAsync()
     {
-        var startInfo = CreateRefreshStartInfo();
-
-        SilentProcessJob job;
-        try
-        {
-            job = SilentProcessJob.Start(startInfo);
-        }
-        catch (Win32Exception error) when (error.NativeErrorCode is 2 or 3)
-        {
-            startInfo.FileName = Path.Combine(Profile, ".local", "bin", "claude.exe");
-            job = SilentProcessJob.Start(startInfo);
-        }
-
-        using (job) await job.RunToEndAsync(TimeSpan.FromSeconds(30));
+        using var job = SilentProcessJob.Start(CreateRefreshStartInfo());
+        await job.RunToEndAsync(TimeSpan.FromSeconds(30));
     }
 
     private static async Task<ProviderReading?> RequestClaudeUsageAsync(string token)

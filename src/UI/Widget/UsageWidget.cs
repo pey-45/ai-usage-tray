@@ -193,18 +193,17 @@ internal sealed class UsageWidget : Form
         }
         double elapsed = _hoverClock.Elapsed.TotalMilliseconds;
         _hoverClock.Restart();
-        double target = _hover ? 1 : 0;
         _hoverLevel = _hover
             ? Math.Min(1, _hoverLevel + elapsed / HoverMilliseconds)
             : Math.Max(0, _hoverLevel - elapsed / HoverMilliseconds);
         Render();
-        if (_hoverLevel == target)
+        if (_hover ? _hoverLevel >= 1 : _hoverLevel <= 0)
         {
             _hoverAnimating = false;
             return;
         }
         // Espera al siguiente fotograma de DWM y encola el siguiente paso para seguir procesando mensajes.
-        DwmFlush();
+        _ = DwmFlush(); // Un fallo solo avanza sin esperar al compositor; el fundido sigue igual.
         if (!IsDisposed) BeginInvoke(StepHover);
     }
 
