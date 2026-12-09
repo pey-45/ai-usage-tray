@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using UsageTray;
@@ -39,12 +38,10 @@ internal static class WidgetTests
     public static void Run()
     {
         var assembly = Assembly.Load("UsageTray");
-        var type = assembly.GetType("UsageTray.TrayApp+UsageWidget", throwOnError: true)!;
-        var shouldHide = type.GetMethod("ShouldHide", BindingFlags.Instance | BindingFlags.NonPublic)!;
         // Only exercise the visibility state, without creating a window or querying providers.
-        var widget = RuntimeHelpers.GetUninitializedObject(type);
+        var hideDelay = new HideDelay();
         bool Hidden(bool taskbar, nint fullscreen, long time) =>
-            (bool)shouldHide.Invoke(widget, [taskbar, fullscreen, time])!;
+            hideDelay.ShouldHide(taskbar, fullscreen, time);
         static void Check(bool value, string message)
         {
             if (!value) throw new Exception(message);
@@ -75,9 +72,8 @@ internal static class WidgetTests
         Check(!Hidden(false, 3, 3899), "Different hide reasons must have independent intervals");
         Check(Hidden(false, 3, 3900), "Stable fullscreen must still be confirmed after a taskbar transition");
 
-        var isFullscreenCandidate = type.GetMethod("IsFullscreenCandidate", BindingFlags.Static | BindingFlags.NonPublic)!;
         bool FullscreenCandidate(string className, string? processName) =>
-            (bool)isFullscreenCandidate.Invoke(null, [className, processName])!;
+            TaskbarWatcher.IsFullscreenCandidate(className, processName);
 
         Check(!FullscreenCandidate("ControlCenterWindow", "ShellHost"), "Windows 11 Quick Settings must not count as fullscreen");
         Check(!FullscreenCandidate("ControlCenterWindow", null), "ControlCenterWindow must be excluded by class alone");
@@ -98,29 +94,26 @@ internal static class WidgetTests
         Check(Texts.WindowTag("Presupuesto") == "", "Non-period metrics must not get a period tag");
         Check(Texts.WindowTag(null) == "", "Missing metrics must not get a period tag");
 
-        var isCaptureOverlay = type.GetMethod("IsCaptureOverlay", BindingFlags.Static | BindingFlags.NonPublic)!;
-        bool CaptureOverlay(string? processName) => (bool)isCaptureOverlay.Invoke(null, [processName])!;
+        bool CaptureOverlay(string? processName) => TaskbarWatcher.IsCaptureOverlay(processName);
         Check(CaptureOverlay("SnippingTool"), "SnippingTool must hide the widget immediately");
         Check(CaptureOverlay("ScreenClippingHost"), "ScreenClippingHost must hide the widget immediately");
         Check(!CaptureOverlay("chrome"), "Normal apps must still use the 500 ms fullscreen confirmation");
         Check(!CaptureOverlay(null), "Unknown processes must not trigger immediate hide");
 
-        var coversScreen = type.GetMethod("CoversScreen", BindingFlags.Static | BindingFlags.NonPublic)!;
         var primary = new System.Drawing.Rectangle(0, 0, 1920, 1080);
-        bool Covers(int l, int t, int r, int b) => (bool)coversScreen.Invoke(null, [l, t, r, b, primary])!;
+        bool Covers(int l, int t, int r, int b) => TaskbarWatcher.CoversScreen(l, t, r, b, primary);
         Check(Covers(0, 0, 1920, 1080), "Exact primary screen bounds must count as covering the screen");
         Check(Covers(-1920, 0, 3840, 1080), "Multi-monitor capture overlays must count as covering the screen");
         Check(!Covers(0, 0, 1920, 1032), "Normal windows stopping at the taskbar must not count as covering the screen");
 
         // Real Win32 Z-order test: when a topmost taskbar window is raised, an owned widget stays above it atomically,
         // and EnsureAboveTaskbar must never jump the widget above a topmost overlay (such as a screenshot capture window).
-        var ensureAboveTaskbar = type.GetMethod("EnsureAboveTaskbar", BindingFlags.Static | BindingFlags.NonPublic)!;
         using var fakeTaskbar = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, TopMost = true, Size = new(200, 40) };
         using var fakeWidget = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, TopMost = true, Size = new(100, 30) };
         using var fakeOverlay = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, TopMost = true, Size = new(300, 200) };
         fakeTaskbar.Show();
         fakeWidget.Show();
-        ensureAboveTaskbar.Invoke(null, [fakeWidget.Handle, fakeTaskbar.Handle]);
+        TaskbarWatcher.EnsureAboveTaskbar(fakeWidget.Handle, fakeTaskbar.Handle);
         Check(IsWindowAbove(fakeWidget.Handle, fakeTaskbar.Handle), "Widget must start above the taskbar");
 
         SetWindowPos(fakeTaskbar.Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize);
@@ -129,12 +122,12 @@ internal static class WidgetTests
         fakeOverlay.Show();
         SetWindowPos(fakeOverlay.Handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
         Check(IsWindowAbove(fakeOverlay.Handle, fakeWidget.Handle), "Overlay must start above the widget");
-        ensureAboveTaskbar.Invoke(null, [fakeWidget.Handle, fakeTaskbar.Handle]);
+        TaskbarWatcher.EnsureAboveTaskbar(fakeWidget.Handle, fakeTaskbar.Handle);
         Check(IsWindowAbove(fakeWidget.Handle, fakeTaskbar.Handle), "Widget must remain above the taskbar when an overlay is open");
         Check(IsWindowAbove(fakeOverlay.Handle, fakeWidget.Handle), "Widget must not jump above a topmost screenshot overlay");
 
         // Context menu shown from the owned widget must carry WS_EX_TOOLWINDOW so Windows never adds a taskbar button for it.
-        var menuType = assembly.GetType("UsageTray.TrayApp+TrayContextMenu", throwOnError: true)!;
+        var menuType = assembly.GetType("UsageTray.TrayContextMenu", throwOnError: true)!;
         using var menu = (ContextMenuStrip)Activator.CreateInstance(menuType, nonPublic: true)!;
         menu.Items.Add("Test");
         menu.Show(fakeWidget, new System.Drawing.Point(0, 0));

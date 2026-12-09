@@ -9,6 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\UsageTray.csproj" Aliases="WidgetApp" />
-    <Compile Include="..\src\**\*.cs" Exclude="..\src\App\**;..\src\UI\Widget\**;..\src\Alerts\UsageNotifier.cs" />
+    <Compile Include="..\src\**\*.cs" Exclude="..\src\App\**;..\src\UI\Widget\UsageWidget.cs;..\src\Alerts\UsageNotifier.cs" />
   </ItemGroup>
 </Project>

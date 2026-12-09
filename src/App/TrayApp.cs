@@ -3,11 +3,10 @@ using static UsageTray.NativeMethods;
 
 namespace UsageTray;
 
-internal sealed partial class TrayApp : ApplicationContext
+internal sealed class TrayApp : ApplicationContext
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string RunValue = "UsageTray";
-    private const string ThemeKey = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
     private UsageWidget _widget;
     private readonly TrayContextMenu _menu = new() { ShowImageMargin = false, ShowCheckMargin = false };
     private readonly ToolStripMenuItem _refreshItem = new();
@@ -90,7 +89,7 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private UsageWidget CreateWidget()
     {
-        var widget = new UsageWidget(this);
+        var widget = new UsageWidget(CurrentWidgetState);
         widget.MouseClick += (_, args) =>
         {
             if (args.Button == MouseButtons.Left)
@@ -108,6 +107,9 @@ internal sealed partial class TrayApp : ApplicationContext
         };
         return widget;
     }
+
+    private WidgetState CurrentWidgetState() =>
+        new(VisibleProviders, _darkMode, _widgetLayout, _refreshing, _configuring, _closing);
 
     private void ShowContextMenu(Point location)
     {
@@ -326,19 +328,6 @@ internal sealed partial class TrayApp : ApplicationContext
         else _panel.OpenAt(PanelAnchor);
     }
 
-    private static Color UsageColor(double percent, bool dark) => percent switch
-    {
-        >= 90 => dark ? Color.LightCoral : Color.Firebrick,
-        >= 75 => dark ? Color.Gold : Color.SaddleBrown,
-        _ => dark ? Color.LightGreen : Color.DarkGreen,
-    };
-
-    private static bool IsDarkTaskbarTheme()
-    {
-        using var theme = Registry.CurrentUser.OpenSubKey(ThemeKey);
-        return (theme?.GetValue("SystemUsesLightTheme") ?? theme?.GetValue("AppsUseLightTheme")) is 0;
-    }
-
     protected override void Dispose(bool disposing)
     {
         if (disposing && !_closing)
@@ -354,21 +343,4 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         base.Dispose(disposing);
     }
-
-    private sealed class TrayContextMenu : ContextMenuStrip
-    {
-        private const int ToolWindow = 0x80;
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var parameters = base.CreateParams;
-                // Keep the popup menu out of the taskbar and Alt+Tab even when owned by a tool window on Shell_TrayWnd.
-                parameters.ExStyle |= ToolWindow;
-                return parameters;
-            }
-        }
-    }
-
 }

@@ -8,16 +8,21 @@ Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de 
 - Tareas abiertas y hechas: `docs/Pendientes.md`.
 - Compilar: `dotnet build UsageTray.csproj -c Release`.
 - Pruebas: `dotnet run -c Release --project tests/CodexUsageSource.Tests.csproj` (enlaza los `.cs` de
-  `src/` salvo `App`, `UI/Widget` y `UsageNotifier`).
+  `src/` salvo `App`, `UI/Widget/UsageWidget.cs` y `UsageNotifier`).
 - No tocar `assets/`, `installer/` ni `build-installer.ps1` sin que se pida.
 
 ## Mapa del código
 
 - `UsageTray.csproj`: WinExe, recursos incrustados (`assets/*.ico|png`); excluye `tests/` y `artifacts/`.
 - `src/App/Program.cs`: `Program.Main` (mutex, `--demo-alert`, `--unregister-notifications`).
-- `src/App/TrayApp.cs`: `TrayApp` (bandeja, menú, temporizadores, refresco, avisos) y `TrayContextMenu`.
-- `src/UI/Widget/UsageWidget.cs`: ventana Win32 transparente sobre la barra (parte parcial de `TrayApp`), dibujada
-  con GDI+, con resaltado/fundido y ocultación a pantalla completa.
+- `src/App/TrayApp.cs`: `TrayApp` (bandeja, menú, temporizadores, refresco, avisos) y `CurrentWidgetState`.
+- `src/App/TrayContextMenu.cs`: `TrayContextMenu`, el menú emergente que no aparece en la barra ni en Alt+Tab.
+- `src/UI/Widget/UsageWidget.cs`: ventana Win32 transparente sobre la barra, dibujada con GDI+, con
+  resaltado/fundido.
+- `src/UI/Widget/WidgetState.cs`: `WidgetState`, lo que el widget necesita saber de la bandeja (se pide en cada uso).
+- `src/UI/Widget/TaskbarWatcher.cs`: `TaskbarWatcher` (pantalla completa, tema de la barra y orden Z del widget).
+- `src/UI/Widget/HideDelay.cs`: `HideDelay`, la confirmación de 500 ms antes de ocultar por pantalla completa
+  o barra autooculta.
 - `src/UI/Panel/ProviderPanel.cs`: panel emergente estilo flyout de Windows 11, creado una sola vez y dibujado en un
   único control (tarjetas, porcentajes, reinicios, errores, barras, pie, desplazamiento y animación).
 - `src/UI/Settings/ConfigurationForm.cs`: proveedores (activar, ordenar, comprobar conexión, avisos por límite), tema,

@@ -23,6 +23,17 @@ internal static class NativeMethods
     [DllImport("user32.dll", CharSet = CharSet.Unicode, ExactSpelling = false)]
     internal static extern nint FindWindowEx(nint parent, nint after, string className, string? windowName);
 
+    // Win32 writes a RECT (left, top, right, bottom) into the four integer fields.
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool GetWindowRect(nint window, out WindowRect rect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct WindowRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
     [DllImport("dwmapi.dll")]
     internal static extern int DwmFlush();
 }
