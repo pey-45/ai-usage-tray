@@ -119,27 +119,12 @@ internal static class OpenCodeSource
             startInfo.ArgumentList.Add(argument);
 
         using var job = SilentProcessJob.Start(startInfo, maxProcesses);
-        var process = job.Process;
-        job.StandardInput.Close();
-        using var timeout = new CancellationTokenSource(OpenCodeTimeout);
+        string output = await job.RunToEndAsync(OpenCodeTimeout);
 
-        // Hay que vaciar las dos tuberías a la vez: si una se llena, el proceso se queda bloqueado.
-        var output = job.StandardOutput.ReadToEndAsync(timeout.Token);
-        var errors = job.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
-        try
-        {
-            await Task.WhenAll(output, errors, process.WaitForExitAsync(timeout.Token)).WaitAsync(timeout.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            SilentProcessJob.Kill(process);
-            throw new TimeoutException();
-        }
+        if (job.Process.ExitCode != 0)
+            throw new OpenCodeExitException(job.Process.ExitCode);
 
-        if (process.ExitCode != 0)
-            throw new OpenCodeExitException(process.ExitCode);
-
-        return output.Result;
+        return output;
     }
 
     internal static ProviderReading DemoReading(DateTimeOffset now) => new([

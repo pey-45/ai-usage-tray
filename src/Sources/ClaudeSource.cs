@@ -115,24 +115,7 @@ internal static class ClaudeSource
             job = SilentProcessJob.Start(startInfo);
         }
 
-        using (job)
-        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30)))
-        {
-            var process = job.Process;
-            job.StandardInput.Close();
-            try
-            {
-                await Task.WhenAll(
-                    job.StandardOutput.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
-                    job.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token),
-                    process.WaitForExitAsync(timeout.Token)).WaitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                SilentProcessJob.Kill(process);
-                throw new TimeoutException();
-            }
-        }
+        using (job) await job.RunToEndAsync(TimeSpan.FromSeconds(30));
     }
 
     private static async Task<ProviderReading?> RequestClaudeUsageAsync(string token)

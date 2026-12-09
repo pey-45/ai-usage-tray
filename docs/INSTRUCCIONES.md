@@ -6,13 +6,15 @@ que muestre el uso de Claude y de Codex: ventana de 5 h y semanal.
 ## Reglas de diseño (obligatorias)
 - Simple, sin sobreingeniería: sin interfaces, sin DI, sin patrones, sin NuGet. Solo BCL
   (`System.Text.Json`, `HttpClient`, WinForms, GDI+).
-- Pocos ficheros: `UsageTray.csproj`, `Program.cs` (bandeja + panel), `UsageSources.cs` (lectura de datos),
-  `README.md` corto en español. Nada más salvo que sea imprescindible.
+- Código en `src/`, una carpeta por área (`App`, `Model`, `Settings`, `Sources`, `Alerts`, `Localization`,
+  `UI/Widget`, `UI/Panel`, `UI/Settings`, `Native`) y un fichero por responsabilidad, con un solo espacio de
+  nombres `UsageTray`. Funciones cortas: si una pasa de ~50 líneas, se parte en métodos con nombre.
+  El mapa de ficheros está en `AGENTS.md`.
 - `OutputType` WinExe, `UseWindowsForms` true, `Nullable` enable, `ApplicationHighDpiMode` PerMonitorV2.
 - Textos de la UI en español e inglés. Sin opción «Windows»: si no hay idioma guardado (o no es válido),
   el idioma inicial se detecta de Windows (español si es `es-*`, inglés en cualquier otro caso) y se
   puede cambiar en Configuración (Español o English); el elegido se guarda en `settings.json`, mientras
-  que los textos propios se centralizan en `Localization.cs` y los identificadores persistidos de
+  que los textos propios se centralizan en `src/Localization/Texts.cs` y los identificadores persistidos de
   métricas y avisos no dependen del idioma.
 - Nunca escribir en log, pantalla ni fichero el token de acceso.
 

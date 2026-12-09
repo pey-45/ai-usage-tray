@@ -193,13 +193,29 @@ internal static class AntigravitySource
     internal static ProviderReading ParseUsage(string json, DateTimeOffset now)
     {
         using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
+        if (!TryReadGroups(document.RootElement, out var groups))
+            return new([], new(ErrorCode.UnsupportedUsage));
+
+        var metrics = ToMetrics(ReadBuckets(groups, now));
+        return metrics.Count == 0
+            ? new([], new(ErrorCode.NoQuotas, SourceKey.Antigravity))
+            : new(metrics);
+    }
+
+    private static bool TryReadGroups(JsonElement root, out JsonElement groups)
+    {
+        groups = default;
         if (root.ValueKind != JsonValueKind.Object
             || !root.TryGetProperty("command", out var command) || command.ValueKind != JsonValueKind.Object
             || !command.TryGetProperty("data", out var data) || data.ValueKind != JsonValueKind.Object
-            || !data.TryGetProperty("groups", out var groups) || groups.ValueKind != JsonValueKind.Array)
-            return new([], new(ErrorCode.UnsupportedUsage));
+            || !data.TryGetProperty("groups", out groups) || groups.ValueKind != JsonValueKind.Array)
+            return false;
+        return true;
+    }
 
+    // Lee los cubos de cada grupo y se queda, por ventana, con el más consumido.
+    private static UsageBuckets ReadBuckets(JsonElement groups, DateTimeOffset now)
+    {
         BucketReading? gemini5h = null, geminiWeekly = null, partner5h = null, partnerWeekly = null;
         foreach (var group in groups.EnumerateArray())
         {
@@ -242,26 +258,32 @@ internal static class AntigravitySource
             }
         }
 
-        var metrics = new List<UsageMetric>();
-        if (gemini5h is { } g5)
-            metrics.Add(new UsageMetric(MetricWindow.Session, g5.UsedPercent, g5.ResetAt, true, "gemini-session"));
-        if (geminiWeekly is { } gw)
-            metrics.Add(new UsageMetric(MetricWindow.Weekly, gw.UsedPercent, gw.ResetAt, true, "gemini-weekly"));
-        if (partner5h is { } p5)
-            metrics.Add(new UsageMetric(MetricWindow.PartnerSession, p5.UsedPercent, p5.ResetAt, false, MetricWindow.PartnerSession));
-        if (partnerWeekly is { } pw)
-            metrics.Add(new UsageMetric(MetricWindow.PartnerWeekly, pw.UsedPercent, pw.ResetAt, false, MetricWindow.PartnerWeekly));
-
-        return metrics.Count == 0
-            ? new([], new(ErrorCode.NoQuotas, SourceKey.Antigravity))
-            : new(metrics);
-
-        static string Text(JsonElement element, string name) =>
-            element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
+        return new(gemini5h, geminiWeekly, partner5h, partnerWeekly);
     }
+
+    // Convierte en métricas los cubos elegidos para cada ventana.
+    private static List<UsageMetric> ToMetrics(UsageBuckets buckets)
+    {
+        var metrics = new List<UsageMetric>();
+        if (buckets.Gemini5h is { } g5)
+            metrics.Add(new UsageMetric(MetricWindow.Session, g5.UsedPercent, g5.ResetAt, true, "gemini-session"));
+        if (buckets.GeminiWeekly is { } gw)
+            metrics.Add(new UsageMetric(MetricWindow.Weekly, gw.UsedPercent, gw.ResetAt, true, "gemini-weekly"));
+        if (buckets.Partner5h is { } p5)
+            metrics.Add(new UsageMetric(MetricWindow.PartnerSession, p5.UsedPercent, p5.ResetAt, false, MetricWindow.PartnerSession));
+        if (buckets.PartnerWeekly is { } pw)
+            metrics.Add(new UsageMetric(MetricWindow.PartnerWeekly, pw.UsedPercent, pw.ResetAt, false, MetricWindow.PartnerWeekly));
+        return metrics;
+    }
+
+    private static string Text(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString()! : "";
 
     private static BucketReading MostConstrained(BucketReading? current, BucketReading next) =>
         current is null || next.UsedPercent > current.UsedPercent ? next : current;
+
+    private sealed record UsageBuckets(BucketReading? Gemini5h, BucketReading? GeminiWeekly,
+        BucketReading? Partner5h, BucketReading? PartnerWeekly);
 
     private sealed record BucketReading(double UsedPercent, DateTimeOffset? ResetAt);
 }

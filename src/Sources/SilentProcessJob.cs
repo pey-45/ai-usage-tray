@@ -94,6 +94,26 @@ internal sealed class SilentProcessJob : IDisposable
         catch (Win32Exception) { }
     }
 
+    // Cierra la entrada, vacía las dos tuberías a la vez (si una se llena, el proceso se bloquea) y espera
+    // a que termine; si vence el plazo, mata el proceso y lanza TimeoutException. Devuelve la salida estándar.
+    public async Task<string> RunToEndAsync(TimeSpan timeout)
+    {
+        StandardInput.Close();
+        using var deadline = new CancellationTokenSource(timeout);
+        var output = StandardOutput.ReadToEndAsync(deadline.Token);
+        var errors = StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token);
+        try
+        {
+            await Task.WhenAll(output, errors, Process.WaitForExitAsync(deadline.Token)).WaitAsync(deadline.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            Kill(Process);
+            throw new TimeoutException();
+        }
+        return await output;
+    }
+
     private static void ConfigureJob(SafeFileHandle job, uint maxProcesses)
     {
         var limits = new JobObjectExtendedLimitInformation
