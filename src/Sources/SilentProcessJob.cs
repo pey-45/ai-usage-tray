@@ -44,7 +44,8 @@ internal sealed partial class SilentProcessJob : IDisposable
     }
 
     // Por defecto un solo proceso; quien necesite hijos (siguen en el job y el escritorio oculto) sube el límite.
-    public static SilentProcessJob Start(ProcessStartInfo startInfo, uint maxProcesses = 1)
+    public static SilentProcessJob Start(ProcessStartInfo startInfo, uint maxProcesses = 1,
+        string? desktopName = null)
     {
         nint job = CreateJobObjectW(0, null);
         nint desktop = 0;
@@ -55,7 +56,7 @@ internal sealed partial class SilentProcessJob : IDisposable
             if (job == 0) throw new Win32Exception();
             ConfigureJob(job, maxProcesses);
 
-            var desktopName = $"UsageTray-{Guid.NewGuid():N}";
+            desktopName ??= $"UsageTray-{Guid.NewGuid():N}";
             uint thread = GetCurrentThreadId();
             nint originalDesktop = GetThreadDesktop(thread);
             if (originalDesktop == 0) throw new Win32Exception();
@@ -122,7 +123,7 @@ internal sealed partial class SilentProcessJob : IDisposable
         return await output;
     }
 
-    private static void ConfigureJob(nint job, uint maxProcesses)
+    internal static void ConfigureJob(nint job, uint maxProcesses)
     {
         var limits = new JobObjectExtendedLimitInformation
         {

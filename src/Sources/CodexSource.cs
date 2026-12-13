@@ -10,12 +10,16 @@ internal static class CodexSource
 {
     private static readonly string[] ServerArguments = ["-c", "check_for_update_on_startup=false", "app-server"];
 
-    public static Task<ProviderReading> ReadAsync() => ReadAsync(FindExecutable(), null);
+    public static Task<ProviderReading> ReadAsync() => ReadAsyncCore(FindExecutable, null);
 
-    internal static async Task<ProviderReading> ReadAsync(string? executable, TimeSpan? timeout)
+    internal static Task<ProviderReading> ReadAsync(string? executable, TimeSpan? timeout) =>
+        ReadAsyncCore(() => executable, timeout);
+
+    private static async Task<ProviderReading> ReadAsyncCore(Func<string?> findExecutable, TimeSpan? timeout)
     {
         try
         {
+            var executable = findExecutable();
             if (executable is null)
                 return new([], new(ErrorCode.NotInstalled, SourceKey.Codex));
 

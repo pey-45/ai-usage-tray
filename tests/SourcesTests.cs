@@ -182,6 +182,11 @@ internal static class SourcesTests
                 "Claude usage windows must be parsed");
             Check(sentToken == "token", "The access token must be sent as a bearer token without being logged");
 
+            var explicitClock = await ClaudeSource.ReadAsync(path,
+                new FakeHandler(_ => Task.FromResult(JsonResponse(usage))), null, DateTimeOffset.UtcNow);
+            Check(explicitClock.Error is null && explicitClock.Metrics.Count == 2,
+                "An explicit clock must decide the token expiry without changing the request");
+
             var nullWindows = await ClaudeSource.ReadAsync(path, new FakeHandler(_ =>
                 Task.FromResult(JsonResponse("{\"five_hour\":null,\"seven_day\":null}"))), null);
             Check(nullWindows.Error is null && nullWindows.Metrics.Count == 0,
@@ -504,6 +509,18 @@ internal static class SourcesTests
             Check(noPath is null || File.Exists(noPath),
                 "Codex lookup must not throw without PATH");
 
+            // La búsqueda en paquetes instalados es solo lectura y no ejecuta nada.
+            var registryFound = CodexSource.FindExecutable(null, []);
+            Check(registryFound is null || File.Exists(registryFound),
+                "Codex must tolerate the installed-package registry lookup");
+
+            using var noResetProperty = JsonDocument.Parse("""
+            {"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":12},"secondary":null}}
+            """);
+            var noResetReading = CodexSource.ParseLimits(noResetProperty.RootElement, DateTimeOffset.UtcNow);
+            Check(noResetReading.Metrics.Single().Percent == 12 && noResetReading.Metrics.Single().ResetAt is null,
+                "A window without a reset property must keep its percentage");
+
             using var noneLimits = JsonDocument.Parse("""
             {"rateLimits":{"primary":null,"secondary":{"windowDurationMins":60,"usedPercent":5,"resetsAt":null}}}
             """);
@@ -717,6 +734,25 @@ internal static class SourcesTests
             Check(cannotStart is System.ComponentModel.Win32Exception,
                 "A missing executable must fail while creating the job and clean up");
 
+            Exception? invalidJob = null;
+            try { SilentProcessJob.ConfigureJob(0, 1); }
+            catch (Exception error) { invalidJob = error; }
+            Check(invalidJob is System.ComponentModel.Win32Exception,
+                "An invalid job handle must fail while configuring the job");
+
+            Exception? invalidDesktop = null;
+            try
+            {
+                var badDesktopInfo = new ProcessStartInfo(Environment.ProcessPath!)
+                {
+                    Arguments = $"--fake-claude-write \"{Path.Combine(dir, "desktop.txt")}\" 9999999999999"
+                };
+                using var job = SilentProcessJob.Start(badDesktopInfo, 1, @"bad\desktop");
+            }
+            catch (Exception error) { invalidDesktop = error; }
+            Check(invalidDesktop is System.ComponentModel.Win32Exception,
+                "An invalid desktop name must fail while creating the private desktop");
+
             string output = Path.Combine(dir, "arguments.txt");
             var info = new ProcessStartInfo(Environment.ProcessPath!)
             {
@@ -757,6 +793,32 @@ internal static class SourcesTests
         Check((await ProviderSources.ReadAsync(unknown)).Error?.Code == ErrorCode.UnrecognizedProvider,
             "Unknown providers must be reported");
 
+        foreach (var provider in ProviderSources.All)
+            Check(ProviderSources.SelectSource(provider) is not null,
+                $"{provider.Id} must select a source without running it");
+        Check(ProviderSources.SelectSource(unknown) is null,
+            "Unknown providers must not select a source");
+
+        const string variable = "AI_USAGE_TRAY_FAKE";
+        string? original = Environment.GetEnvironmentVariable(variable);
+        try
+        {
+            Environment.SetEnvironmentVariable(variable, "1");
+            var openCode = ProviderSources.All.Single(provider => provider.Id == "opencode");
+            var demo = await ProviderSources.SelectSource(openCode)!();
+            Check(demo.IsDemo && demo.Metrics.Count == 3,
+                "The demo mode must select the OpenCode demo source");
+        }
+        finally { Environment.SetEnvironmentVariable(variable, original); }
+
+        var fake = new ProviderReading([new UsageMetric(MetricWindow.Session, 10)], IsDemo: true);
+        var selected = await ProviderSources.ReadAsync(unknown, () => Task.FromResult(fake));
+        Check(ReferenceEquals(selected, fake), "A selected source must be awaited and returned");
+        var failed = await ProviderSources.ReadAsync(unknown,
+            () => Task.FromException<ProviderReading>(new JsonException("bad")));
+        Check(failed.Error?.Code == ErrorCode.UnrecognizedProvider,
+            "Exceptions from a selected source must be recognized as provider errors");
+
         foreach (Exception error in new Exception[]
                  {
                      new JsonException("json"), new KeyNotFoundException("key"),
@@ -782,4 +844,5 @@ internal static class SourcesTests
         var passed = await ProviderSources.ReadAsync(unknown, _ => Task.FromResult(source));
         Check(ReferenceEquals(passed, source), "The routed reading must be returned unchanged");
     }
+
 }

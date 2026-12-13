@@ -12,21 +12,34 @@ internal static class ProviderSources
     ];
 
     public static Task<ProviderReading> ReadAsync(ProviderDefinition definition) =>
-        ReadAsync(definition, RouteAsync);
+        ReadAsync(definition, SelectSource(definition));
 
-    private static async Task<ProviderReading> RouteAsync(ProviderDefinition definition)
+    // Devuelve el lector del proveedor sin ejecutarlo: así la elección se prueba sin lanzar los CLI reales.
+    internal static Func<Task<ProviderReading>>? SelectSource(ProviderDefinition definition)
     {
-        if (definition.Id == "claude") return await ClaudeSource.ReadAsync();
-        if (definition.Id == "codex") return await CodexSource.ReadAsync();
-        if (definition.Id == "gemini") return await AntigravitySource.ReadAsync();
+        if (definition.Id == "claude") return ClaudeSource.ReadAsync;
+        if (definition.Id == "codex") return CodexSource.ReadAsync;
+        if (definition.Id == "gemini") return AntigravitySource.ReadAsync;
         if (definition.Id == "opencode")
-        {
-            if (Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1")
-                return OpenCodeSource.DemoReading(DateTimeOffset.UtcNow);
-            return await OpenCodeSource.ReadAsync();
-        }
+            return Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
+                ? () => Task.FromResult(OpenCodeSource.DemoReading(DateTimeOffset.UtcNow))
+                : OpenCodeSource.ReadAsync;
 
-        return new([], new(ErrorCode.UnrecognizedProvider));
+        return null;
+    }
+
+    internal static async Task<ProviderReading> ReadAsync(ProviderDefinition definition,
+        Func<Task<ProviderReading>>? source)
+    {
+        try
+        {
+            return source is null
+                ? new([], new(ErrorCode.UnrecognizedProvider))
+                : await source();
+        }
+        catch (Exception error) when (error is JsonException or KeyNotFoundException or InvalidOperationException
+                                      or FormatException or ArgumentException or OverflowException)
+        { return new([], new(ErrorCode.UnrecognizedProvider)); }
     }
 
     internal static async Task<ProviderReading> ReadAsync(ProviderDefinition definition,
