@@ -161,3 +161,8 @@ Las pruebas cubren el protocolo de Codex, los formatos de Go y Gemini, respuesta
 Claude, `Retry-After`, persistencia, reglas de avisos, orden, proveedores ocultos y compatibilidad de
 las preferencias antiguas.
 No necesitan claves reales. La opción `--live` consulta solo Codex.
+
+## Licencia
+
+El código se publica bajo la [licencia MIT](LICENSE). Los logos de `assets/` son marcas de sus
+respectivos dueños y no están incluidos en esa licencia (ver [assets/README.md](assets/README.md)).

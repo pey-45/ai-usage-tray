@@ -25,4 +25,5 @@ conservan sin modificar; todos los logos se dibujan en una caja máxima de 16 ×
 respetando sus proporciones.
 
 Las marcas y los iconos pertenecen a Anthropic, OpenAI, Google, Anomaly y Ollama, respectivamente.
-Este proyecto es independiente y no está afiliado a estas empresas.
+Este proyecto es independiente y no está afiliado a estas empresas. La licencia MIT del proyecto cubre el
+código, no estos logos ni las marcas que representan.
