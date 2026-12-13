@@ -836,6 +836,7 @@ internal static class AppTests
                 ["gemini"] = () => new([], new ProviderError(ErrorCode.AntigravityNotInstalled)),
                 ["opencode"] = () => new([], new ProviderError(ErrorCode.Limited, RetryAt: DateTimeOffset.Now.AddMinutes(10)),
                     DateTimeOffset.Now.AddMinutes(10)),
+                ["ollama"] = () => new([new(MetricWindow.Session, 5, reset)]),
             };
             Task<ProviderReading> Source(ProviderDefinition definition)
             {
@@ -872,8 +873,8 @@ internal static class AppTests
 
             // Primera pasada: Start lee todos los proveedores, guarda la caché y avisa una vez.
             app.Start(null, EventArgs.Empty);
-            Pump(() => calls.Count >= 4 && !app.Refreshing, "the first refresh");
-            Check(calls.Distinct().Count() == 4, "Hidden providers are queried too");
+            Pump(() => calls.Count >= ProviderSources.All.Length && !app.Refreshing, "the first refresh");
+            Check(calls.Distinct().Count() == ProviderSources.All.Length, "Hidden providers are queried too");
             Check(app.Providers.Single(p => p.Definition.Id == "claude").Reading.Metrics[0].Percent == 95
                 && app.Providers.Single(p => p.Definition.Id == "gemini").Reading.Error is not null,
                 "Readings and errors must be stored per provider");

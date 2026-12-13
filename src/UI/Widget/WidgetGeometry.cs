@@ -87,8 +87,13 @@ internal sealed class WidgetGeometry : IDisposable
             blockColumnWidths, blockTagWidths);
     }
 
-    public static int MetricCount(ProviderState provider) =>
-        provider.Definition.Id == "opencode" ? 3 : 2;
+    // Ollama tiene dos ventanas en el plan antiguo y una (mensual) en el de créditos: se ajusta a lo leído.
+    public static int MetricCount(ProviderState provider) => provider.Definition.Id switch
+    {
+        "opencode" => 3,
+        "ollama" => Math.Clamp(provider.Reading.Metrics.Count(m => m.ShowInWidget), 1, 2),
+        _ => 2
+    };
 
     public static UsageMetric? VisibleMetric(ProviderState provider, int index) =>
         provider.Reading.Metrics.Where(m => m.ShowInWidget).ElementAtOrDefault(index);

@@ -8,7 +8,8 @@ internal static class ProviderSources
         new("claude", "Claude", "Cl", "claude"),
         new("codex", "Codex", "Cx", "codex"),
         new("gemini", "Antigravity", "Ag", "antigravity"),
-        new("opencode", "OpenCode Go", "Go", "opencode")
+        new("opencode", "OpenCode Go", "Go", "opencode"),
+        new("ollama", "Ollama Cloud", "Ol", "ollama")
     ];
 
     public static Task<ProviderReading> ReadAsync(ProviderDefinition definition) =>
@@ -24,6 +25,10 @@ internal static class ProviderSources
             return Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
                 ? () => Task.FromResult(OpenCodeSource.DemoReading(DateTimeOffset.UtcNow))
                 : OpenCodeSource.ReadAsync;
+        if (definition.Id == "ollama")
+            return Environment.GetEnvironmentVariable("AI_USAGE_TRAY_FAKE") == "1"
+                ? () => Task.FromResult(OllamaSource.DemoReading(DateTimeOffset.UtcNow))
+                : OllamaSource.ReadAsync;
 
         return null;
     }

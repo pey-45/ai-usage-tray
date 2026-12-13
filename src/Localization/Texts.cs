@@ -103,6 +103,7 @@ internal static class Texts
         SourceKey.Antigravity => "Antigravity",
         SourceKey.OpenCodeWindows => L("OpenCode en Windows", "OpenCode on Windows"),
         SourceKey.OpenCodeWsl => L("OpenCode en WSL", "OpenCode on WSL"),
+        SourceKey.Ollama => "Ollama Cloud",
         null => L("el proveedor", "the provider"),
         _ => key
     };
@@ -167,6 +168,13 @@ internal static class Texts
         ErrorCode.OpenCodeNotInstalled => L("OpenCode no está instalado en Windows ni en WSL",
             "OpenCode is not installed in Windows or WSL"),
         ErrorCode.OpenCodeNoLimits => L("OpenCode Go no devolvió límites", "OpenCode Go did not return limits"),
+        ErrorCode.OllamaNotRunning => L("Ollama no está en marcha", "Ollama is not running"),
+        ErrorCode.OllamaSignedOut => L("Inicia sesión en Ollama con «ollama signin»",
+            "Sign in to Ollama with \"ollama signin\""),
+        ErrorCode.OllamaCloudDisabled => L("La nube está desactivada en Ollama", "Cloud is disabled in Ollama"),
+        ErrorCode.OllamaOutdated => L("Actualiza Ollama a la versión 0.40.1 o posterior",
+            "Update Ollama to version 0.40.1 or later"),
+        ErrorCode.OllamaNoLimits => L("Ollama no informa de límites", "Ollama reports no limits"),
         ErrorCode.SessionExpired => L("Sesión de Claude Code caducada", "Claude Code session expired"),
         ErrorCode.SessionNotStarted => F("Sesión de {0} no iniciada", "{0} session not started",
             Source(error.Source)),
@@ -174,10 +182,12 @@ internal static class Texts
             "No permission to read Claude Code credentials"),
         ErrorCode.CredentialsLocked => L("Las credenciales de Claude Code están bloqueadas por otro programa",
             "Claude Code credentials are locked by another program"),
-        ErrorCode.ServerTimeout => L("El servidor de Claude no respondió a tiempo",
-            "The Claude server did not respond in time"),
-        ErrorCode.HttpError => F("Error del servidor de Claude (HTTP {0})", "Claude server error (HTTP {0})",
-            error.Status ?? 0),
+        ErrorCode.ServerTimeout => error.Source == SourceKey.Ollama
+            ? L("El servidor de Ollama no respondió a tiempo", "The Ollama server did not respond in time")
+            : L("El servidor de Claude no respondió a tiempo", "The Claude server did not respond in time"),
+        ErrorCode.HttpError => error.Source == SourceKey.Ollama
+            ? F("Error del servidor de Ollama (HTTP {0})", "Ollama server error (HTTP {0})", error.Status ?? 0)
+            : F("Error del servidor de Claude (HTTP {0})", "Claude server error (HTTP {0})", error.Status ?? 0),
         ErrorCode.NoConnection => L("Sin conexión con el servidor de Claude",
             "No connection to the Claude server"),
         ErrorCode.NoPermission => F("Sin permiso para ejecutar {0}", "No permission to run {0}",

@@ -13,10 +13,16 @@ Los iconos se incluyen como recursos del ejecutable y se usan para identificar c
   [OpenCode](https://opencode.ai/brand), descargados de
   `https://opencode.ai/brand/files/opencode-logo-transparent-dark.png` y
   `https://opencode.ai/brand/files/opencode-logo-transparent-light.png`, respectivamente.
+- `ollama-dark.png` y `ollama-light.png`: trazos monocromos (64 × 64 px) del icono de bandeja de la app de
+  Windows de Ollama, `app/assets/tray.ico` del repositorio [ollama/ollama](https://github.com/ollama/ollama)
+  (licencia MIT), descargado de `https://raw.githubusercontent.com/ollama/ollama/main/app/assets/tray.ico`.
+  Del fotograma de 128 × 128 se conservan los trazos negros (el relleno blanco queda transparente), se
+  engrosan 3 px para que se lean a 16 px, se recortan a la forma y se rellenan en blanco para fondo oscuro y en
+  grafito `#1C1C1C` para fondo claro.
 
 Los sufijos `dark` y `light` identifican el tema de fondo al que se destinan. Los PNG de OpenCode se
 conservan sin modificar; todos los logos se dibujan en una caja máxima de 16 × 16 píxeles lógicos,
 respetando sus proporciones.
 
-Las marcas y los iconos pertenecen a Anthropic, OpenAI, Google y Anomaly, respectivamente.
+Las marcas y los iconos pertenecen a Anthropic, OpenAI, Google, Anomaly y Ollama, respectivamente.
 Este proyecto es independiente y no está afiliado a estas empresas.

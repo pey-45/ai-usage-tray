@@ -40,6 +40,7 @@ internal static class SourceKey
     public const string Antigravity = "antigravity";
     public const string OpenCodeWindows = "opencode-windows";
     public const string OpenCodeWsl = "opencode-wsl";
+    public const string Ollama = "ollama";
 }
 
 internal static class ErrorCode
@@ -56,6 +57,11 @@ internal static class ErrorCode
     public const string OpenCodeNotInstalledWsl = "opencode-not-installed-wsl";
     public const string OpenCodeNotInstalled = "opencode-not-installed";
     public const string OpenCodeNoLimits = "opencode-no-limits";
+    public const string OllamaNotRunning = "ollama-not-running";
+    public const string OllamaSignedOut = "ollama-signed-out";
+    public const string OllamaCloudDisabled = "ollama-cloud-disabled";
+    public const string OllamaOutdated = "ollama-outdated";
+    public const string OllamaNoLimits = "ollama-no-limits";
     public const string SessionExpired = "session-expired";
     public const string SessionNotStarted = "session-not-started";
     public const string NoPermissionRead = "no-permission-read";

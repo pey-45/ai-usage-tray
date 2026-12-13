@@ -68,7 +68,7 @@ desplazamiento para mostrar todas las métricas. Si ocultas todos los proveedore
 en la bandeja; su menú y el doble clic permiten volver a abrir la configuración.
 
 Las preferencias se guardan en `%LOCALAPPDATA%\AI Usage Tray\settings.json`. La aplicación usa las
-sesiones iniciadas en Claude Code, Codex, Antigravity y OpenCode.
+sesiones iniciadas en Claude Code, Codex, Antigravity, OpenCode y Ollama.
 
 Se consultan todos los proveedores, también los no activados (cada 5 minutos como mínimo), para que estén al
 día al activarlos. Claude y OpenCode Go se consultan cada 5 minutos y los demás cada minuto. Tras un error se
@@ -84,9 +84,17 @@ Cierra la instancia que esté abierta y ejecuta este comando en PowerShell desde
 $env:AI_USAGE_TRAY_FAKE = '1'; dotnet run --project .
 ```
 
-Activa OpenCode Go en **Configuración… → Proveedores** para mostrar datos
-marcados como **demo**, sin consultar ese servicio. Claude y Codex siguen usando datos
-reales. Para volver al modo normal, cierra la aplicación y ejecuta `Remove-Item Env:AI_USAGE_TRAY_FAKE`
+Activa OpenCode Go u Ollama Cloud en **Configuración… → Proveedores** para mostrar datos
+marcados como **demo**, sin consultar esos servicios. Claude y Codex siguen usando datos
+reales. Ollama imita por defecto el plan antiguo (sesión y semanal); para ver el plan de créditos
+(mensual), añade la variable `AI_USAGE_TRAY_OLLAMA_PLAN`:
+
+```powershell
+$env:AI_USAGE_TRAY_FAKE = '1'; $env:AI_USAGE_TRAY_OLLAMA_PLAN = 'credits'; dotnet run --project .
+```
+
+Para volver al modo normal, cierra la aplicación y ejecuta
+`Remove-Item Env:AI_USAGE_TRAY_FAKE, Env:AI_USAGE_TRAY_OLLAMA_PLAN -ErrorAction SilentlyContinue`
 en la misma sesión de PowerShell antes de volver a iniciarla.
 
 Para ver una muestra del aviso de límite sin esperar a que OpenCode Go llegue al umbral:
@@ -127,7 +135,8 @@ existente con `-IsccPath 'C:\ruta\ISCC.exe'`.
 ## Requisitos y compilación manual
 
 Windows 10/11, .NET 10 (SDK para compilar, runtime de escritorio para ejecutar la compilación manual).
-Solo necesitas las sesiones locales de los proveedores que actives.
+Solo necesitas las sesiones locales de los proveedores que actives. Ollama Cloud necesita la aplicación
+de Ollama 0.40.1 o posterior abierta y la sesión iniciada con `ollama signin`.
 
 ```powershell
 dotnet build -c Release

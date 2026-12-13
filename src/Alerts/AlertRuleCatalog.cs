@@ -9,7 +9,7 @@ internal static class AlertRuleCatalog
     public static IReadOnlyList<string> AvailableWindows(string providerId) => providerId switch
     {
         "claude" or "codex" or "gemini" => [MetricWindow.Session, MetricWindow.Weekly],
-        "opencode" => [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly],
+        "opencode" or "ollama" => [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly],
         _ => []
     };
 

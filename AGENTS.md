@@ -1,7 +1,7 @@
 # AI Usage Tray — guía para agentes
 
 App de bandeja de Windows (C#, WinForms, `net10.0-windows10.0.17763.0`) que muestra el uso de
-Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de tareas y en un panel emergente.
+Claude, Codex, Antigravity (`agy`), OpenCode Go y Ollama Cloud en un widget sobre la barra de tareas y en un panel emergente.
 
 - Reglas de diseño: `docs/INSTRUCCIONES.md` (simple, sin interfaces ni DI, textos de UI en español,
   nunca registrar tokens ni claves). Única dependencia NuGet: `Microsoft.Toolkit.Uwp.Notifications`.
@@ -45,6 +45,9 @@ Claude, Codex, Antigravity (`agy`) y OpenCode Go en un widget sobre la barra de 
 - `src/Sources/AntigravitySource.cs`: ejecuta `agy`, lee su JSON y produce métricas «Gemini · …».
   El Id persistido sigue siendo `gemini`; los logos son `antigravity-*` (`IconPrefix`).
 - `src/Sources/OpenCodeSource.cs`: lectura de OpenCode Go (local en Windows o WSL).
+- `src/Sources/OllamaSource.cs`: lectura de Ollama Cloud con la sesión local de Ollama
+  (`GET http://localhost:11434/api/balance`, Ollama 0.40.1+); plan antiguo (sesión y semanal) y plan de
+  créditos (mensual).
 - `src/Sources/SilentProcessJob.cs`: oculta los procesos hijos y los agrupa en un Job Object para que mueran con la app;
   `RunToEndAsync` cierra la entrada, vacía las dos tuberías y espera con plazo.
 - `src/Alerts/AlertRuleCatalog.cs`: `AlertRule` y catálogo de límites por proveedor.

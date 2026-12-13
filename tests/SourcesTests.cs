@@ -17,6 +17,7 @@ internal static class SourcesTests
         await OpenCodeAsync();
         await CodexAsync();
         await AntigravityAsync();
+        await OllamaAsync();
         await SilentProcessJobAsync();
         await ProviderSourcesAsync();
         Console.WriteLine("OK: sources, credentials, refresh, processes and routing.");
@@ -785,6 +786,173 @@ internal static class SourcesTests
             SilentProcessJob.Kill(new Process());
         }
         finally { Directory.Delete(dir, true); }
+    }
+
+    private static async Task OllamaAsync()
+    {
+        using (var legacy = JsonDocument.Parse("""
+        {"included":{"session":{"remaining_percent":75,"resets_at":"2026-10-01T07:00:00Z"},
+         "weekly":{"remaining_percent":40,"resets_at":"2026-10-05T00:00:00Z"}},"purchased":{"balance_usd":25}}
+        """))
+        {
+            var parsed = OllamaSource.Parse(legacy.RootElement);
+            Check(parsed.Error is null && parsed.Metrics.Count == 2
+                && parsed.Metrics[0] is { Window: MetricWindow.Session, Percent: 25 }
+                && parsed.Metrics[0].ResetAt == new DateTimeOffset(2026, 10, 1, 7, 0, 0, TimeSpan.Zero)
+                && parsed.Metrics[1] is { Window: MetricWindow.Weekly, Percent: 60 }
+                && parsed.Metrics[1].ResetAt == new DateTimeOffset(2026, 10, 5, 0, 0, 0, TimeSpan.Zero),
+                "Ollama must parse the legacy session and weekly windows");
+        }
+
+        using (var credits = JsonDocument.Parse("""
+        {"included":{"balance_usd":45,"allowance_usd":60,"period":{"from":"2026-10-08T08:00:00Z","until":"2026-11-08T08:00:00Z"}},"purchased":{"balance_usd":12.5}}
+        """))
+        {
+            var parsed = OllamaSource.Parse(credits.RootElement);
+            Check(parsed.Error is null && parsed.Metrics.Count == 1
+                && parsed.Metrics[0] is { Window: MetricWindow.Monthly, Percent: 25 }
+                && parsed.Metrics[0].ResetAt == new DateTimeOffset(2026, 11, 8, 8, 0, 0, TimeSpan.Zero),
+                "Ollama must parse the credit plan as a monthly window");
+        }
+
+        static ProviderReading Parse(string json)
+        {
+            using var document = JsonDocument.Parse(json);
+            return OllamaSource.Parse(document.RootElement);
+        }
+
+        Check(Parse("""{"included":{"allowance_usd":0,"balance_usd":0}}""").Error?.Code == ErrorCode.OllamaNoLimits,
+            "An empty allowance must report that Ollama has no limits");
+        Check(Parse("""{"included":{"allowance_usd":60,"balance_usd":70}}""").Metrics.Single().Percent == 0,
+            "A balance above the allowance must clamp the used percentage to zero");
+        Check(Parse("""{"included":{"allowance_usd":60,"balance_usd":-10}}""").Metrics.Single().Percent == 100,
+            "A negative balance must clamp the used percentage to one hundred");
+        Check(Parse("""{"included":{"allowance_usd":60,"balance_usd":30,"period":null}}""").Metrics.Single().ResetAt is null,
+            "A null period must leave the reset date empty");
+        Check(Parse("""{"included":{"session":{"remaining_percent":120}}}""").Metrics.Single().Percent == 0,
+            "A remaining percentage above 100 must clamp the used percentage to zero");
+        Check(Parse("""{"included":null,"purchased":{"balance_usd":0}}""").Error?.Code == ErrorCode.OllamaNoLimits,
+            "A free account without included credit must report that Ollama has no limits");
+
+        Exception? missing = null;
+        try { Parse("""{"purchased":{}}"""); }
+        catch (Exception error) { missing = error; }
+        Check(missing is KeyNotFoundException,
+            "A response without included must throw for the caller to classify");
+        Exception? nonObject = null;
+        try { Parse("""{"included":[]}"""); }
+        catch (Exception error) { nonObject = error; }
+        Check(nonObject is KeyNotFoundException,
+            "A non-object included must throw for the caller to classify");
+
+        string? authorization = null;
+        string? agent = null;
+        HttpMethod? method = null;
+        Uri? uri = null;
+        var success = await OllamaSource.ReadAsync(new FakeHandler(request =>
+        {
+            authorization = request.Headers.Authorization?.ToString();
+            agent = request.Headers.UserAgent.ToString();
+            method = request.Method;
+            uri = request.RequestUri;
+            return Task.FromResult(JsonResponse("""{"included":{"session":{"remaining_percent":90}}}"""));
+        }));
+        Check(success.Error is null && success.Metrics.Single() is { Window: MetricWindow.Session, Percent: 10 },
+            "Ollama must parse a successful balance response");
+        Check(authorization is null && agent == "usage-tray" && method == HttpMethod.Get
+            && uri == new Uri("http://localhost:11434/api/balance"),
+            "Ollama must ask the local server for the balance without credentials");
+
+        foreach (var (status, expected) in new[]
+                 {
+                     (HttpStatusCode.Unauthorized, ErrorCode.OllamaSignedOut),
+                     (HttpStatusCode.Forbidden, ErrorCode.OllamaCloudDisabled),
+                     (HttpStatusCode.NotFound, ErrorCode.OllamaOutdated)
+                 })
+        {
+            var rejected = await OllamaSource.ReadAsync(new FakeHandler(_ =>
+                Task.FromResult(new HttpResponseMessage(status))));
+            Check(rejected.Error?.Code == expected, $"{status} must mean {expected}");
+        }
+
+        var before = DateTimeOffset.Now;
+        var limited = await OllamaSource.ReadAsync(new FakeHandler(_ =>
+        {
+            var response = JsonResponse("{}", HttpStatusCode.TooManyRequests);
+            response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromSeconds(120));
+            return Task.FromResult(response);
+        }));
+        Check(limited.Error is { Code: ErrorCode.Limited, Source: SourceKey.Ollama }
+            && limited.RetryAt is { } retryAt
+            && retryAt > before.AddSeconds(119) && retryAt < DateTimeOffset.Now.AddSeconds(121),
+            "A 429 with Retry-After must set the Ollama retry time");
+
+        foreach (var status in new[] { HttpStatusCode.InternalServerError, HttpStatusCode.BadGateway })
+        {
+            var failed = await OllamaSource.ReadAsync(new FakeHandler(_ =>
+                Task.FromResult(JsonResponse("{}", status))));
+            Check(failed.Error?.Code == ErrorCode.HttpError && failed.Error.Source == SourceKey.Ollama
+                && failed.Error.Status == (int)status,
+                $"A {status} must preserve the Ollama status");
+        }
+
+        var notRunning = await OllamaSource.ReadAsync(
+            new FakeHandler(_ => throw new HttpRequestException("conexión rechazada")));
+        Check(notRunning.Error?.Code == ErrorCode.OllamaNotRunning,
+            "A refused local connection must mean Ollama is not running");
+
+        var timeout = await OllamaSource.ReadAsync(
+            new FakeHandler(_ => throw new OperationCanceledException()));
+        Check(timeout.Error?.Code == ErrorCode.ServerTimeout,
+            "A canceled Ollama request must be a server timeout");
+
+        var unrecognized = await OllamaSource.ReadAsync(
+            new FakeHandler(_ => Task.FromResult(JsonResponse("{}"))));
+        Check(unrecognized.Error?.Code == ErrorCode.Unrecognized,
+            "An unexpected Ollama payload must be unrecognized");
+
+        Check(AlertRuleCatalog.AvailableWindows("ollama").SequenceEqual(
+                [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly]),
+            "Ollama must offer session, weekly and monthly alert windows");
+        var ollamaDefinition = ProviderSources.All.Single(p => p.Id == "ollama");
+        var creditPlan = new ProviderState(ollamaDefinition, new() { Id = "ollama", Enabled = true })
+            { Reading = Parse("""{"included":{"allowance_usd":60,"balance_usd":30}}""") };
+        var legacyPlan = new ProviderState(ollamaDefinition, new() { Id = "ollama", Enabled = true })
+            { Reading = OllamaSource.DemoReading(DateTimeOffset.UtcNow, credits: false) };
+        Check(WidgetGeometry.MetricCount(creditPlan) == 1 && WidgetGeometry.MetricCount(legacyPlan) == 2,
+            "The widget must show one Ollama column on the credit plan and two on the legacy plan");
+        var definition = ProviderSources.All.Single(provider => provider.Id == "ollama");
+        Check(ProviderSources.SelectSource(definition) is not null,
+            "Ollama Cloud must select a source without running it");
+        var demo = OllamaSource.DemoReading(DateTimeOffset.UtcNow, credits: false);
+        Check(demo.IsDemo && demo.Metrics.Count == 2
+            && demo.Metrics[0] is { Window: MetricWindow.Session, Percent: 42 }
+            && demo.Metrics[1] is { Window: MetricWindow.Weekly, Percent: 63 },
+            "The legacy Ollama demo must expose session and weekly metrics");
+        var creditDemo = OllamaSource.DemoReading(DateTimeOffset.UtcNow, credits: true);
+        Check(creditDemo.IsDemo && creditDemo.Metrics.Single() is { Window: MetricWindow.Monthly, Percent: 38 },
+            "The credit Ollama demo must expose one monthly metric");
+
+        const string fake = "AI_USAGE_TRAY_FAKE", plan = "AI_USAGE_TRAY_OLLAMA_PLAN";
+        string? originalFake = Environment.GetEnvironmentVariable(fake);
+        string? originalPlan = Environment.GetEnvironmentVariable(plan);
+        try
+        {
+            Environment.SetEnvironmentVariable(fake, "1");
+            Environment.SetEnvironmentVariable(plan, null);
+            var demoReading = await ProviderSources.SelectSource(definition)!();
+            Check(demoReading.IsDemo && demoReading.Metrics.Count == 2,
+                "The demo mode must select the legacy Ollama demo by default");
+            Environment.SetEnvironmentVariable(plan, "credits");
+            var creditReading = await ProviderSources.SelectSource(definition)!();
+            Check(creditReading.IsDemo && creditReading.Metrics.Single().Window == MetricWindow.Monthly,
+                "AI_USAGE_TRAY_OLLAMA_PLAN=credits must select the credit Ollama demo");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(fake, originalFake);
+            Environment.SetEnvironmentVariable(plan, originalPlan);
+        }
     }
 
     private static async Task ProviderSourcesAsync()

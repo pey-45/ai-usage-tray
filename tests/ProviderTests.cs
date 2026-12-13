@@ -28,7 +28,9 @@ internal static class ProviderTests
         using var absent = JsonDocument.Parse("""{"data":{"go":{}}}""");
         Check(OpenCodeSource.Parse(absent.RootElement).Error is not null, "Absent Go windows shown as zero");
 
-        Check(ProviderSources.All.All(p => p.Id is not ("openrouter" or "ollama")), "OpenRouter and Ollama Cloud must be removed");
+        Check(ProviderSources.All.All(p => p.Id != "openrouter")
+              && ProviderSources.All.Any(p => p.Id == "ollama"),
+            "OpenRouter must stay removed and Ollama Cloud must be available");
         var preferences = SettingsStore.Normalize([
             new() { Id = "opencode", Enabled = true }, new() { Id = "openrouter", Enabled = true },
             new() { Id = "ollama", Enabled = true }, new() { Id = "unknown", Enabled = true },
@@ -111,7 +113,7 @@ internal static class ProviderTests
             Check(!File.ReadAllText(temporary).Contains("ProtectedKey"),
                 "Saved settings must not keep the retired credential field");
             var legacyRules = legacySettings.EffectiveAlertRules;
-            Check(legacyRules.Count == 9 && legacyRules.All(rule => rule.Percent == 90 && rule.Enabled),
+            Check(legacyRules.Count == 12 && legacyRules.All(rule => rule.Percent == 90 && rule.Enabled),
                 "Legacy settings must default to every alert enabled at 90 %");
             File.WriteAllText(temporary, JsonSerializer.Serialize(new {
                 Providers = oldProviders.Take(1), DarkMode = true, AlertsEnabled = false, AlertPercent = 70,
@@ -158,7 +160,7 @@ internal static class ProviderTests
                 "Per-provider alert preferences are not persisted");
             Check(savedSettings.EffectiveAlertRules.Take(3).SequenceEqual(explicitRules),
                 "Per-limit alert rules are not persisted");
-            Check(savedSettings.EffectiveAlertRules.Count == 9
+            Check(savedSettings.EffectiveAlertRules.Count == 12
                 && savedSettings.EffectiveAlertRules.Skip(3).All(rule => rule.Enabled && rule.Percent == 90),
                 "Providers without saved rules must get every window enabled at 90 %");
             var loaded = savedSettings.Providers;
@@ -175,7 +177,7 @@ internal static class ProviderTests
 
         foreach (var provider in ProviderSources.All)
         {
-            string[] windows = provider.Id == "opencode"
+            string[] windows = provider.Id is "opencode" or "ollama"
                 ? [MetricWindow.Session, MetricWindow.Weekly, MetricWindow.Monthly]
                 : [MetricWindow.Session, MetricWindow.Weekly];
             Check(AlertRuleCatalog.AvailableWindows(provider.Id).SequenceEqual(windows),
@@ -511,7 +513,7 @@ internal static class ProviderTests
                 var panelTexts = panel.AccessibleDescription!.Split(Environment.NewLine);
                 Check(states.All(p => panelTexts.Contains(p.DisplayName)) && panelTexts.Contains("Sesión"),
                     "Provider names and metrics must be exposed as accessible text");
-                Check(!panelTexts.Any(t => t.Contains("OpenRouter") || t.Contains("Ollama")),
+                Check(!panelTexts.Any(t => t.Contains("OpenRouter")),
                     "Removed providers must not appear in ProviderPanel");
                 Check(!panelTexts.Any(t => t.Contains("Consultado a las", StringComparison.OrdinalIgnoreCase)
                     || t.Contains("limitado hasta", StringComparison.OrdinalIgnoreCase)
@@ -694,7 +696,7 @@ internal static class ProviderTests
                 Check(list.Items.Cast<ListViewItem>().All(item => item.SubItems[1].Text is "Conectado" or "No conectado"),
                     "Provider status must be Conectado or No conectado");
                 var listedIds = list.Items.Cast<ListViewItem>().Select(i => ((ProviderPreference)i.Tag!).Id).ToArray();
-                Check(!listedIds.Contains("openrouter") && !listedIds.Contains("ollama")
+                Check(!listedIds.Contains("openrouter") && listedIds.Contains("ollama")
                     && listedIds.Length == ProviderSources.All.Length,
                     "Configuration must only list active providers");
                 Check(list.Items[^1].Bounds.Bottom <= list.ClientSize.Height, "Configuration must show every provider initially");
