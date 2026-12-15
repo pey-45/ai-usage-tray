@@ -31,13 +31,17 @@ internal static class ClaudeSource
             if (usage is null && !refreshed)
                 usage = await RequestClaudeUsageAsync((await RefreshAndReadAsync()).Token, handler);
 
-            return usage ?? new([], new(ErrorCode.SessionExpired));
+            return usage ?? new([], new(ErrorCode.SessionExpired, SourceKey.ClaudeCode));
 
             async Task<(string Token, long ExpiresAt)> RefreshAndReadAsync()
             {
                 await RefreshClaudeCredentialsAsync(refreshStartInfo);
                 return await ReadClaudeCredentialsAsync(path);
             }
+        }
+        catch (SessionExpiredException)
+        {
+            return new([], new(ErrorCode.SessionExpired, SourceKey.ClaudeCode));
         }
         catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -82,8 +86,9 @@ internal static class ClaudeSource
         using var json = await JsonDocument.ParseAsync(stream);
         var oauth = json.RootElement.GetProperty("claudeAiOauth");
         var token = oauth.GetProperty("accessToken").GetString();
+        // Claude Code vacía los tokens, sin borrar el fichero, cuando la sesión llega a su límite de tiempo.
         if (string.IsNullOrWhiteSpace(token))
-            throw new FormatException();
+            throw new SessionExpiredException();
 
         return (token, oauth.GetProperty("expiresAt").GetInt64());
     }
@@ -170,4 +175,5 @@ internal static class ClaudeSource
             reset.ValueKind == JsonValueKind.Null ? null : reset.GetDateTimeOffset());
     }
 
+    private sealed class SessionExpiredException : Exception;
 }

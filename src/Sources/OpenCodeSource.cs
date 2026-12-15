@@ -79,6 +79,9 @@ internal static class OpenCodeSource
             var output = await RunAsync(executable, arguments,
                 source == SourceKey.OpenCodeWindows ? OpenCodeWindowsProcesses : 1, timeout);
             using var document = JsonDocument.Parse(output);
+            // Sin una sesión válida de OpenCode Go, la CLI termina bien pero responde "data": null.
+            if (document.RootElement.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Null)
+                return new([], new(ErrorCode.SessionNotStarted, source));
             return Parse(document.RootElement);
         }
         catch (Win32Exception error)

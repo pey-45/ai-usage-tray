@@ -82,9 +82,10 @@ internal static class SourcesTests
             Check((await ClaudeSource.ReadAsync(path, ThrowHandler(), null)).Error?.Code == ErrorCode.Unrecognized,
                 "Corrupt credentials must not be reported as a session problem");
 
-            File.WriteAllText(path, "{\"claudeAiOauth\":{\"accessToken\":\"   \",\"expiresAt\":0}}");
-            Check((await ClaudeSource.ReadAsync(path, ThrowHandler(), null)).Error?.Code == ErrorCode.Unrecognized,
-                "Blank tokens must be rejected");
+            File.WriteAllText(path, "{\"claudeAiOauth\":{\"accessToken\":\"\",\"expiresAt\":0}}");
+            Check((await ClaudeSource.ReadAsync(path, ThrowHandler(), null)).Error
+                    is { Code: ErrorCode.SessionExpired, Source: SourceKey.ClaudeCode },
+                "Blank tokens must mean the session expired");
 
             File.WriteAllText(path, "{\"claudeAiOauth\":{\"expiresAt\":0}}");
             Check((await ClaudeSource.ReadAsync(path, ThrowHandler(), null)).Error?.Code == ErrorCode.Unrecognized,
@@ -236,7 +237,7 @@ internal static class SourcesTests
             var alwaysUnauthorized = await ClaudeSource.ReadAsync(path,
                 new FakeHandler(_ => Task.FromResult(new HttpResponseMessage(HttpStatusCode.Unauthorized))),
                 FakeClaude(path, future));
-            Check(alwaysUnauthorized.Error?.Code == ErrorCode.SessionExpired,
+            Check(alwaysUnauthorized.Error is { Code: ErrorCode.SessionExpired, Source: SourceKey.ClaudeCode },
                 "A persistent 401 must expire the session");
 
             // Localización del ejecutable de refresco.
@@ -374,7 +375,7 @@ internal static class SourcesTests
                      {
                          ("bad", ErrorCode.Unrecognized), ("empty", ErrorCode.Unrecognized),
                          ("string", ErrorCode.NoLimits), ("invalid-op", ErrorCode.NoLimits),
-                         ("exit1", ErrorCode.NoLimits), ("exit127", ErrorCode.OpenCodeNotInstalled)
+                         ("null-data", ErrorCode.SessionNotStarted), ("exit1", ErrorCode.NoLimits), ("exit127", ErrorCode.OpenCodeNotInstalled)
                      })
             {
                 var reading = await RunOpenCode(mode, null, self);
@@ -471,6 +472,14 @@ internal static class SourcesTests
             var rpc = await RunCodex("error", self, TimeSpan.FromSeconds(3));
             Check(rpc.Error?.Code == ErrorCode.QueryRejected,
                 "An RPC error must be a rejected query");
+
+            var signedOut = await RunCodex("signed-out", self, TimeSpan.FromSeconds(3));
+            Check(signedOut.Error is { Code: ErrorCode.SessionNotStarted, Source: SourceKey.Codex },
+                "Codex without an account must mean the session was not started");
+
+            var expired = await RunCodex("expired", self, TimeSpan.FromSeconds(3));
+            Check(expired.Error is { Code: ErrorCode.SessionExpired, Source: SourceKey.Codex },
+                "A Codex 401 must expire the session");
 
             var bad = await RunCodex("bad", self, TimeSpan.FromSeconds(3));
             Check(bad.Error?.Code == ErrorCode.Unrecognized,

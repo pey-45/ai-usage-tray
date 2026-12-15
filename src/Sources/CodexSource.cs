@@ -41,9 +41,9 @@ internal static class CodexSource
         {
             return new([], new(ErrorCode.ConnectionClosed, SourceKey.Codex));
         }
-        catch (CodexRpcException)
+        catch (CodexRpcException error)
         {
-            return new([], new(ErrorCode.QueryRejected, SourceKey.Codex));
+            return new([], new(RpcErrorCode(error.Message), SourceKey.Codex));
         }
         catch (Exception error) when (error is JsonException or FormatException or InvalidOperationException
                                       or KeyNotFoundException or ArgumentException or OverflowException)
@@ -51,6 +51,12 @@ internal static class CodexSource
             return new([], new(ErrorCode.Unrecognized, SourceKey.Codex));
         }
     }
+
+    // Codex no da un código propio para los problemas de sesión: solo se distinguen por el texto.
+    private static string RpcErrorCode(string message) =>
+        message.Contains("authentication required", StringComparison.OrdinalIgnoreCase) ? ErrorCode.SessionNotStarted
+        : message.Contains("401 Unauthorized", StringComparison.OrdinalIgnoreCase) ? ErrorCode.SessionExpired
+        : ErrorCode.QueryRejected;
 
     internal static ProcessStartInfo CreateStartInfo(string executable)
     {
@@ -114,8 +120,8 @@ internal static class CodexSource
                 if (!message.TryGetProperty("id", out var responseId)
                     || responseId.ValueKind != JsonValueKind.Number || responseId.GetInt32() != id)
                     continue;
-                if (message.TryGetProperty("error", out _))
-                    throw new CodexRpcException();
+                if (message.TryGetProperty("error", out var error))
+                    throw new CodexRpcException(error.GetRawText());
                 return message.GetProperty("result").Clone();
             }
             throw new IOException("Codex cerró la conexión.");
@@ -210,5 +216,5 @@ internal static class CodexSource
         }
     }
 
-    private sealed class CodexRpcException : Exception;
+    private sealed class CodexRpcException(string message) : Exception(message);
 }

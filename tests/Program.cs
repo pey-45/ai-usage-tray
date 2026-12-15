@@ -85,6 +85,9 @@ if (fakeOpenCodeMode is not null)
         case "bad":
             Console.WriteLine("{not json");
             return;
+        case "null-data":
+            Console.WriteLine("{\"data\":null}");
+            return;
         case "empty":
             return;
         case "string":
@@ -125,6 +128,12 @@ if (fakeCodexMode is not null)
     {
         case "error":
             Console.WriteLine("{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"Sign in\"}}");
+            break;
+        case "signed-out":
+            Console.WriteLine("{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"codex account authentication required to read rate limits\"}}");
+            break;
+        case "expired":
+            Console.WriteLine("{\"id\":2,\"error\":{\"code\":-32603,\"message\":\"failed to fetch codex rate limits: 401 Unauthorized\"}}");
             break;
         case "bad":
             Console.WriteLine("{not json");

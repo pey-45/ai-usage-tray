@@ -175,7 +175,7 @@ internal static class Texts
         ErrorCode.OllamaOutdated => L("Actualiza Ollama a la versión 0.40.1 o posterior",
             "Update Ollama to version 0.40.1 or later"),
         ErrorCode.OllamaNoLimits => L("Ollama no informa de límites", "Ollama reports no limits"),
-        ErrorCode.SessionExpired => L("Sesión de Claude Code caducada", "Claude Code session expired"),
+        ErrorCode.SessionExpired => F("Sesión de {0} caducada", "{0} session expired", Source(error.Source)),
         ErrorCode.SessionNotStarted => F("Sesión de {0} no iniciada", "{0} session not started",
             Source(error.Source)),
         ErrorCode.NoPermissionRead => L("Sin permiso para leer las credenciales de Claude Code",
